@@ -246,7 +246,7 @@
   const pastedUrls = (value) => {
     const urls = [];
     const seen = new Set();
-    String(value || "").split(/[\n\r,;]+/).map((item) => item.trim()).filter(Boolean).forEach((item) => {
+    String(value || "").split(/\s+/).map((item) => item.trim()).filter(Boolean).forEach((item) => {
       if (seen.has(item)) return;
       seen.add(item);
       urls.push(item);

@@ -754,7 +754,7 @@ def _bulk_url_candidates(value: object) -> list[str]:
     """Return unique URL-like tokens from a pasted list."""
 
     raw = str(value or "")
-    candidates = [item.strip() for item in re.split(r"[\r\n,;]+", raw) if item.strip()]
+    candidates = raw.split()
     unique: list[str] = []
     seen: set[str] = set()
     for candidate in candidates:

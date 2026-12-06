@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.108
+
+- Adresy w głównym polu URL są rozdzielane spacjami lub nowymi liniami; przecinki i średniki pozostają częścią linku.
+
 ## 1.3.107
 
 - Podniesiono wersję dodatku do 1.3.107 po scaleniu PR #8 z przebudową interfejsu i poprawkami operacji zbiorczych; zsynchronizowano manifest oraz wersję obrazu. Bez dodatkowych zmian funkcjonalnych względem 1.3.106.

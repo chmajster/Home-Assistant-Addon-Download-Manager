@@ -22,6 +22,7 @@ from unittest.mock import Mock, patch
 
 from app import create_app
 from app.i18n import TRANSLATIONS
+from app.routes.request_parsing import _bulk_url_candidates
 from app.routes.web import _automatic_download_type
 from app.services.auto_tags import generate_auto_tags
 from app.services.embedded_media_resolver import (
@@ -104,6 +105,22 @@ class ReleaseToolTestCase(unittest.TestCase):
             changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
             self.assertLess(changelog.index("## 1.3.55"), changelog.index("## 1.3.54"))
             self.assertIn("- Dodano automatyzację wersji.", changelog)
+
+
+class BulkUrlParsingTestCase(unittest.TestCase):
+    """Keep URL punctuation intact while splitting pasted address lists."""
+
+    def test_bulk_candidates_split_on_whitespace_and_preserve_punctuation(self) -> None:
+        self.assertEqual(
+            _bulk_url_candidates(
+                "https://example.com/watch?a=one,two;three\n"
+                "https://youtu.be/second https://youtu.be/second"
+            ),
+            [
+                "https://example.com/watch?a=one,two;three",
+                "https://youtu.be/second",
+            ],
+        )
 
 
 class SQLiteStateStoreTestCase(unittest.TestCase):
@@ -1322,7 +1339,7 @@ class ApplicationTestCase(unittest.TestCase):
                 "/analyze",
                 data={
                     "_csrf_token": self._csrf_token(),
-                    "url": "https://youtu.be/one, http://127.0.0.1/private",
+                    "url": "https://youtu.be/one\nhttp://127.0.0.1/private",
                 },
                 follow_redirects=True,
             ).get_data(as_text=True)
