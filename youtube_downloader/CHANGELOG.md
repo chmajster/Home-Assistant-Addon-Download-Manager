@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.109
+
+- Ulepszono kończenie nagrań LIVE: finalizacja FFmpeg, watchdog i odzyskiwanie po restarcie.
+- Dodano walidację gotowych plików oraz status ostrzeżenia dla pominiętych fragmentów i problemów przejściowych.
+
 ## 1.3.108
 
 - Adresy w głównym polu URL są rozdzielane spacjami lub nowymi liniami; przecinki i średniki pozostają częścią linku.

@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import queue
 import re
 import signal
 import sqlite3
@@ -46,6 +47,14 @@ PROGRESS_PERSIST_INTERVAL_SECONDS = 2.0
 PROGRESS_MIN_DELTA_PERCENT = 1.0
 LIVE_SIZE_UPDATE_INTERVAL_SECONDS = 4.0
 LIVE_STATUS_LOG_INTERVAL_SECONDS = 60.0
+LIVE_WATCHDOG_POLL_SECONDS = 0.5
+LIVE_FINALIZATION_RECOVERY_POLL_SECONDS = 1.0
+LIVE_TRANSIENT_WARNING = (
+    "Podczas transmisji wystąpił przejściowy problem sieciowy; sprawdź kompletność nagrania."
+)
+LIVE_NONFATAL_ERROR_WARNING = (
+    "yt-dlp zgłosił ostrzeżenie podczas zapisu; sprawdź log nagrania."
+)
 LIVE_END_FRAGMENT_PATTERNS = (
     "error: did not get any data blocks",
     "[download] fragment not found; skipping fragment",
@@ -117,6 +126,12 @@ class Job:
     duration: int | None = None
     live_elapsed_seconds: int | None = None
     live_status_message: str | None = None
+    live_candidate_files: list[str] = field(default_factory=list)
+    live_candidate_baselines: dict[str, list[int] | None] = field(default_factory=dict)
+    live_process_started_at_ns: int | None = None
+    live_skipped_fragments: bool = False
+    live_transient_issue: bool = False
+    live_nonfatal_error: bool = False
     log_lines: list[str] = field(default_factory=list)
     auto_retry_attempts: int = 0
     auto_retry_max_attempts: int = AUTO_RETRY_MAX_ATTEMPTS
@@ -126,13 +141,14 @@ class Job:
 class JobManager:
     """Queue downloads, persist snapshots, and supervise dedicated live processes."""
 
-    ACTIVE_STATUSES = {"pending", "downloading", "stopping", "waiting"}
+    ACTIVE_STATUSES = {"pending", "downloading", "stopping", "waiting", "finalizing"}
     STOPPABLE_STATUSES = {"pending", "downloading", "waiting"}
     RESUMABLE_STATUSES = {"stopped", "interrupted"}
     REMOVABLE_STATUSES = {"completed", "error", "stopped", "interrupted"}
     QUEUED_REMOVABLE_STATUSES = {"pending", "waiting"}
     DELETABLE_STATUSES = REMOVABLE_STATUSES | QUEUED_REMOVABLE_STATUSES
     STATUS_LABELS = {
+        "finalizing": "Finalizowanie nagrania",
         "pending": "oczekuje",
         "downloading": "pobieranie",
         "waiting": "oczekuje na live",
@@ -150,6 +166,9 @@ class JobManager:
         max_concurrent_jobs: int,
         jobs_file: Path | None = None,
         notifier: Any | None = None,
+        live_watchdog_no_progress_seconds: int = 180,
+        live_watchdog_end_check_seconds: int = 300,
+        live_finalizing_timeout_seconds: int = 900,
     ) -> None:
         self.media_service = media_service
         self.file_service = file_service
@@ -157,6 +176,15 @@ class JobManager:
         self.jobs_file = jobs_file or file_service.history_file.parent / "queue.json"
         self.state_store = file_service.state_store
         self.notifier = notifier
+        self.live_watchdog_no_progress_seconds = max(
+            1, int(live_watchdog_no_progress_seconds)
+        )
+        self.live_watchdog_end_check_seconds = max(
+            1, int(live_watchdog_end_check_seconds)
+        )
+        self.live_finalizing_timeout_seconds = max(
+            1, int(live_finalizing_timeout_seconds)
+        )
         self._jobs: dict[str, Job] = {}
         self._live_processes: dict[str, subprocess.Popen[str]] = {}
         self._stop_events: dict[str, threading.Event] = {}
@@ -171,6 +199,8 @@ class JobManager:
         self._persisted_status: dict[str, str] = {}
         self._last_progress_write: dict[str, tuple[float, float]] = {}
         self._last_live_size_update: dict[str, float] = {}
+        self._live_existing_snapshots: dict[str, dict[str, tuple[int, int]]] = {}
+        self._live_threads: dict[str, threading.Thread] = {}
         self._lock = threading.RLock()
         self._slots = threading.BoundedSemaphore(max_concurrent_jobs)
         self._executor = ThreadPoolExecutor(
@@ -180,10 +210,11 @@ class JobManager:
         self._migrate_history_records_into_jobs()
         self._detect_orphaned_ytdlp_processes()
         self._load_jobs()
+        self._recover_finalizing_jobs()
         self._restore_auto_retries()
 
     def shutdown(self, timeout: float = 20.0) -> None:
-        """Stop timers, workers and live processes, marking active jobs interrupted."""
+        """Stop workers gracefully while allowing active LIVE finalization to finish."""
 
         with self._shutdown_lock:
             if self._shutdown_complete:
@@ -192,16 +223,20 @@ class JobManager:
             self._shutdown_complete = True
         LOGGER.info("Rozpoczynam graceful shutdown managera zadan.")
         self._shutdown_event.set()
-        processes: list[subprocess.Popen[str]] = []
+        self._promote_running_live_finalizers()
         with self._lock:
             timer_count = len(self._retry_timers)
             for timer in self._retry_timers.values():
                 timer.cancel()
             self._retry_timers.clear()
-            for event in self._stop_events.values():
-                event.set()
+            for job_id, event in self._stop_events.items():
+                job = self._jobs.get(job_id)
+                if not job or job.status != "finalizing":
+                    event.set()
             for job in self._jobs.values():
-                if job.status in self.ACTIVE_STATUSES:
+                if job.status in self.ACTIVE_STATUSES and job.status != "finalizing":
+                    if job.is_live and job.job_id in self._live_threads:
+                        continue
                     job.status = "interrupted"
                     job.finished_at = now_iso()
                     job.speed = None
@@ -209,16 +244,15 @@ class JobManager:
                     job.error_code = DOWNLOAD_STOPPED
                     job.error_message = "Zadanie zostalo przerwane przez zatrzymanie aplikacji."
                     self._append_log_line(job, "[shutdown] Zadanie przerwane przez zatrzymanie aplikacji.")
-            processes = [
-                process for process in self._live_processes.values()
-                if process.poll() is None
-            ]
             self._persist_jobs()
         LOGGER.info("Zatrzymano timery retry: %s.", timer_count)
         LOGGER.info("Ustawiono stop eventy dla aktywnych zadan: %s.", len(self._stop_events))
-        for process in processes:
-            self._interrupt_process(process)
-        LOGGER.info("Przerwano aktywne procesy live: %s.", len(processes))
+        LOGGER.info("Wysłano sygnały zatrzymania do aktywnych zadań live.")
+        with self._lock:
+            live_threads = list(self._live_threads.values())
+        for thread in live_threads:
+            if thread is not threading.current_thread():
+                thread.join()
         self._executor.shutdown(wait=True, cancel_futures=True)
         self.state_store.close()
         LOGGER.info("ThreadPoolExecutor i SQLite state store zamkniete.")
@@ -410,13 +444,12 @@ class JobManager:
         for job_id, stop_event in downloads:
             self._submit_download(job_id, stop_event)
         for job_id in live_jobs:
-            thread = threading.Thread(
-                target=self._run_live,
-                args=(job_id,),
-                daemon=True,
-                name=f"live-retry-{job_id[:8]}",
+            self._start_live_thread(
+                job_id,
+                self._run_live,
+                (job_id,),
+                f"live-retry-{job_id[:8]}",
             )
-            thread.start()
         LOGGER.info("Ponowiono %s błędnych zadań, pominięto: %s", retried, skipped)
         return retried, skipped
 
@@ -453,13 +486,12 @@ class JobManager:
                 snapshot = Job(**asdict(job))
 
         if snapshot.is_live:
-            thread = threading.Thread(
-                target=self._run_live,
-                args=(snapshot.job_id,),
-                daemon=True,
-                name=f"live-retry-{snapshot.job_id[:8]}",
+            self._start_live_thread(
+                snapshot.job_id,
+                self._run_live,
+                (snapshot.job_id,),
+                f"live-retry-{snapshot.job_id[:8]}",
             )
-            thread.start()
         else:
             self._submit_download(snapshot.job_id, stop_event)
         LOGGER.info("Ponowiono błędne zadanie %s", job_id)
@@ -496,15 +528,31 @@ class JobManager:
         stop_event = threading.Event()
         with self._lock:
             self._stop_events[job.job_id] = stop_event
-        thread = threading.Thread(
-            target=self._run_live,
-            args=(job.job_id, source_url, dict(http_headers or {})),
-            daemon=True,
-            name=f"live-{job.job_id[:8]}",
+        self._start_live_thread(
+            job.job_id,
+            self._run_live,
+            (job.job_id, source_url, dict(http_headers or {})),
+            f"live-{job.job_id[:8]}",
         )
-        thread.start()
         LOGGER.info("Dodano zapis transmisji live %s", job.job_id)
         return job
+
+    def _start_live_thread(
+        self,
+        job_id: str,
+        target: Any,
+        args: tuple[Any, ...],
+        name: str,
+    ) -> None:
+        thread = threading.Thread(
+            target=target,
+            args=args,
+            daemon=True,
+            name=name,
+        )
+        with self._lock:
+            self._live_threads[job_id] = thread
+        thread.start()
 
     def start_live_wait(
         self, url: str, title: str, live_from_start: bool = True
@@ -533,13 +581,12 @@ class JobManager:
             self._persist_jobs()
             self._stop_events[job.job_id] = stop_event
             snapshot = Job(**asdict(active))
-        thread = threading.Thread(
-            target=self._run_live_wait,
-            args=(job.job_id,),
-            daemon=True,
-            name=f"live-wait-{job.job_id[:8]}",
+        self._start_live_thread(
+            job.job_id,
+            self._run_live_wait,
+            (job.job_id,),
+            f"live-wait-{job.job_id[:8]}",
         )
-        thread.start()
         LOGGER.info("Dodano oczekiwanie na transmisję live %s", job.job_id)
         return snapshot
 
@@ -550,17 +597,25 @@ class JobManager:
             job = self._jobs.get(job_id)
             if not job or not job.is_live:
                 raise KeyError(job_id)
+            process = self._live_processes.get(job_id)
+            if (
+                job.status == "downloading"
+                and process
+                and process.poll() is None
+                and self._live_ffmpeg_processes(process.pid)
+            ):
+                self._mark_live_finalizing(
+                    job_id,
+                    "Akcja Stop została pominięta, ponieważ FFmpeg już finalizuje nagranie.",
+                )
             if job.status not in self.STOPPABLE_STATUSES:
                 return job
             event = self._stop_events.get(job_id)
-            process = self._live_processes.get(job_id)
             if event:
                 event.set()
             if job.status in {"pending", "waiting"}:
                 self._finish(job, "stopped")
                 self._stop_events.pop(job_id, None)
-        if process and process.poll() is None:
-            self._interrupt_process(process)
         LOGGER.info("Zatrzymano zapis transmisji live %s", job_id)
         return self.get_job(job_id)
 
@@ -761,7 +816,12 @@ class JobManager:
                 text=True,
                 timeout=5,
             )
-        except (OSError, subprocess.TimeoutExpired):
+        except (
+            OSError,
+            subprocess.TimeoutExpired,
+            subprocess.SubprocessError,
+            TypeError,
+        ):
             return []
         if result.returncode != 0:
             return []
@@ -1022,6 +1082,8 @@ class JobManager:
 
         payload = asdict(job)
         payload["status_label"] = self.STATUS_LABELS.get(job.status, job.status)
+        if job.status == "completed" and job.warning_message:
+            payload["status_label"] = "Zakończone z ostrzeżeniem"
         payload["can_delete"] = job.status in self.DELETABLE_STATUSES
         payload["can_retry"] = job.status == "error"
         payload["can_stop"] = job.status in self.STOPPABLE_STATUSES
@@ -1042,7 +1104,12 @@ class JobManager:
                 ).is_file()
             except (FileNotFoundError, OSError, ValueError):
                 payload["file_exists"] = False
-        if job.is_live and job.started_at and job.status in self.ACTIVE_STATUSES:
+        if (
+            job.is_live
+            and job.started_at
+            and job.status in self.ACTIVE_STATUSES
+            and job.status != "finalizing"
+        ):
             job.live_elapsed_seconds = self._seconds_since(job.started_at)
             payload["live_elapsed_seconds"] = job.live_elapsed_seconds
             payload["live_status_message"] = self._live_status_message(job)
@@ -1128,6 +1195,12 @@ class JobManager:
         job.warning_message = None
         job.output_file = None
         job.output_files = []
+        job.live_candidate_files = []
+        job.live_candidate_baselines = {}
+        job.live_process_started_at_ns = None
+        job.live_skipped_fragments = False
+        job.live_transient_issue = False
+        job.live_nonfatal_error = False
         job.thumbnail_filename = None
         job.source_thumbnail_filename = None
         job.thumbnail_types = {}
@@ -1254,13 +1327,12 @@ class JobManager:
             snapshot.auto_retry_max_attempts,
         )
         if snapshot.is_live:
-            thread = threading.Thread(
-                target=self._run_live,
-                args=(snapshot.job_id,),
-                daemon=True,
-                name=f"live-auto-retry-{snapshot.job_id[:8]}",
+            self._start_live_thread(
+                snapshot.job_id,
+                self._run_live,
+                (snapshot.job_id,),
+                f"live-auto-retry-{snapshot.job_id[:8]}",
             )
-            thread.start()
         else:
             self._submit_download(snapshot.job_id, stop_event)
 
@@ -1516,16 +1588,36 @@ class JobManager:
                     return
                 if self._stop_events.get(job_id) is not stop_event:
                     return
+                if job.status == "finalizing":
+                    return
                 if stop_event.is_set():
-                    self._finish(job, "stopped")
+                    status = "interrupted" if self._shutdown_event.is_set() else "stopped"
+                    self._finish(
+                        job,
+                        status,
+                        error_code=DOWNLOAD_STOPPED if status == "interrupted" else None,
+                    )
                     self._stop_events.pop(job_id, None)
                     return
                 self._start(job)
             paths: set[Path] = set()
             output_lines: deque[str] = deque(maxlen=40)
-            last_status_log = 0.0
-            skipped_fragments = False
             fatal_process_error = False
+            output_queue: queue.Queue[str] = queue.Queue()
+            output_done = threading.Event()
+            reader: threading.Thread | None = None
+            previous_size_signature: tuple[tuple[str, int, int], ...] = ()
+            progress_generation = 0
+            no_progress_logged_generation = -1
+            end_check_logged_generation = -1
+            finalizing_generation = 0
+            finalizing_logged_generation = -1
+            last_progress_at = time.monotonic()
+            last_finalizing_activity = last_progress_at
+            last_refresh_at = 0.0
+            last_process_check_at = 0.0
+            stop_requested_at: float | None = None
+            stop_signal_sent = False
             try:
                 if source_url or http_headers:
                     command = self.media_service.live_command(
@@ -1538,6 +1630,17 @@ class JobManager:
                     command = self.media_service.live_command(
                         job.url, live_from_start=job.live_from_start
                     )
+                existing_snapshot = self._snapshot_live_outputs()
+                with self._lock:
+                    active = self._jobs[job_id]
+                    active.live_candidate_files = []
+                    active.live_candidate_baselines = {}
+                    active.live_process_started_at_ns = time.time_ns()
+                    active.live_skipped_fragments = False
+                    active.live_transient_issue = False
+                    active.live_nonfatal_error = False
+                    self._live_existing_snapshots[job_id] = existing_snapshot
+                    self._persist_jobs()
                 process = subprocess.Popen(
                     command,
                     stdout=subprocess.PIPE,
@@ -1549,38 +1652,169 @@ class JobManager:
                 with self._lock:
                     self._live_processes[job_id] = process
                 assert process.stdout is not None
-                for line in process.stdout:
-                    line = self._redact_log_line(line)
-                    output_lines.append(line)
-                    benign_fragment_line = self._is_live_end_fragment_line(line)
-                    skipped_fragments = skipped_fragments or benign_fragment_line
-                    fatal_process_error = (
-                        fatal_process_error or self._is_fatal_live_process_line(line)
-                    )
-                    LOGGER.info("[live %s] %s", job_id[:8], line.rstrip())
-                    with self._lock:
-                        active = self._jobs.get(job_id)
-                        if active:
-                            self._append_log_line(active, line)
-                    self._parse_live_line(job_id, line, paths)
+                reader = threading.Thread(
+                    target=self._read_live_process_output,
+                    args=(process.stdout, output_queue, output_done),
+                    daemon=True,
+                    name=f"live-output-{job_id[:8]}",
+                )
+                reader.start()
+                while True:
+                    try:
+                        line = output_queue.get(timeout=LIVE_WATCHDOG_POLL_SECONDS)
+                    except queue.Empty:
+                        line = None
+                    if line is not None:
+                        line = self._redact_log_line(line)
+                        output_lines.append(line)
+                        fragment_warning = self._is_live_end_fragment_line(line)
+                        fatal_process_error = (
+                            fatal_process_error or self._is_fatal_live_process_line(line)
+                        )
+                        LOGGER.info("[live %s] %s", job_id[:8], line.rstrip())
+                        with self._lock:
+                            active = self._jobs.get(job_id)
+                            if active:
+                                self._append_log_line(active, line)
+                                if fragment_warning:
+                                    active.live_skipped_fragments = True
+                                if self._is_transient_live_process_line(line):
+                                    active.live_transient_issue = True
+                                if (
+                                    "error:" in line.casefold()
+                                    and not fragment_warning
+                                    and not self._is_fatal_live_process_line(line)
+                                ):
+                                    active.live_nonfatal_error = True
+                                self._persist_jobs()
+                        self._parse_live_line(job_id, line, paths)
+                        if PROGRESS_RE.search(line.strip()) or fragment_warning:
+                            last_progress_at = time.monotonic()
+                            progress_generation += 1
+                        if self.get_job(job_id).status == "finalizing":
+                            last_finalizing_activity = time.monotonic()
+
                     now_monotonic = time.monotonic()
-                    should_log_status = (
-                        now_monotonic - last_status_log >= LIVE_STATUS_LOG_INTERVAL_SECONDS
-                    )
-                    self._refresh_live_progress(
-                        job_id,
-                        paths,
-                        append_status_log=should_log_status,
-                    )
-                    if should_log_status:
-                        last_status_log = now_monotonic
-                    if stop_event.is_set() and process.poll() is None:
-                        self._interrupt_process(process)
+                    if now_monotonic - last_process_check_at >= 1.0:
+                        ffmpeg_pids = self._live_ffmpeg_processes(process.pid)
+                        if ffmpeg_pids:
+                            before = self.get_job(job_id).status
+                            self._mark_live_finalizing(
+                                job_id,
+                                "Wykryto aktywny proces FFmpeg; trwa scalanie nagrania.",
+                            )
+                            if before != "finalizing":
+                                last_finalizing_activity = now_monotonic
+                                finalizing_generation += 1
+                        last_process_check_at = now_monotonic
+
+                    size_signature = self._live_paths_signature(paths)
+                    if size_signature != previous_size_signature:
+                        if size_signature:
+                            last_progress_at = now_monotonic
+                            progress_generation += 1
+                            if self.get_job(job_id).status == "finalizing":
+                                last_finalizing_activity = now_monotonic
+                        previous_size_signature = size_signature
+
+                    if now_monotonic - last_refresh_at >= LIVE_SIZE_UPDATE_INTERVAL_SECONDS:
+                        self._refresh_live_progress(job_id, paths)
+                        last_refresh_at = now_monotonic
+
+                    inactivity = now_monotonic - last_progress_at
+                    if (
+                        inactivity >= self.live_watchdog_no_progress_seconds
+                        and no_progress_logged_generation != progress_generation
+                    ):
+                        self._log_live_watchdog(
+                            job_id,
+                            f"Brak postępu przez {int(inactivity)} s; yt-dlp i pliki są nadal monitorowane.",
+                        )
+                        no_progress_logged_generation = progress_generation
+                    if (
+                        inactivity >= self.live_watchdog_end_check_seconds
+                        and end_check_logged_generation != progress_generation
+                    ):
+                        ffmpeg_pids = self._live_ffmpeg_processes(process.pid)
+                        process_state = "aktywny" if process.poll() is None else "zakończony"
+                        output_size = self._paths_size(paths)
+                        self._log_live_watchdog(
+                            job_id,
+                            "Kontrola końca transmisji: "
+                            f"yt-dlp {process_state}, FFmpeg PID {ffmpeg_pids or 'brak'}, "
+                            f"rozmiar śledzonych plików {output_size or 0} B. "
+                            "Nie przerywam procesu wyłącznie z powodu ciszy.",
+                        )
+                        end_check_logged_generation = progress_generation
+
+                    active_job = self.get_job(job_id)
+                    if active_job.status == "finalizing":
+                        if finalizing_generation == 0:
+                            finalizing_generation = 1
+                            last_finalizing_activity = now_monotonic
+                        if (
+                            now_monotonic - last_finalizing_activity
+                            >= self.live_finalizing_timeout_seconds
+                            and finalizing_logged_generation != finalizing_generation
+                        ):
+                            self._log_live_watchdog(
+                                job_id,
+                                "Finalizacja jest nieaktywna od "
+                                f"{int(now_monotonic - last_finalizing_activity)} s; "
+                                "nie zatrzymuję działającego FFmpeg.",
+                            )
+                            finalizing_logged_generation = finalizing_generation
+
+                    if (
+                        stop_event.is_set()
+                        and process.poll() is None
+                        and not stop_signal_sent
+                    ):
+                        ffmpeg_pids = self._live_ffmpeg_processes(process.pid)
+                        if ffmpeg_pids:
+                            self._mark_live_finalizing(
+                                job_id,
+                                "Po żądaniu zatrzymania wykryto FFmpeg; pozwalam dokończyć scalanie.",
+                            )
+                        elif self.get_job(job_id).status != "finalizing":
+                            if stop_requested_at is None:
+                                stop_requested_at = now_monotonic
+                            elif now_monotonic - stop_requested_at >= 1.0:
+                                ffmpeg_pids = self._live_ffmpeg_processes(process.pid)
+                                if ffmpeg_pids:
+                                    self._mark_live_finalizing(
+                                        job_id,
+                                        "Przed przerwaniem wykryto FFmpeg; pozwalam dokończyć scalanie.",
+                                    )
+                                elif self.get_job(job_id).status != "finalizing":
+                                    self._interrupt_process(process)
+                                    stop_signal_sent = True
+                    if process.poll() is not None and output_done.is_set() and output_queue.empty():
+                        break
+
                 return_code = process.wait()
-                files = self._record_existing_outputs(job_id, paths)
-                valid_files = self._valid_live_outputs(files)
+                if reader:
+                    reader.join(timeout=1)
+                with self._lock:
+                    active = self._jobs[job_id]
+                    candidates = set(active.live_candidate_files)
+                candidates.update(
+                    path.relative_to(self.file_service.download_dir).as_posix()
+                    for path in paths
+                    if self.file_service.is_managed_file(path)
+                )
+                valid_files = self._valid_live_outputs(sorted(candidates), active)
+                valid_paths = {
+                    self.file_service.resolve_download(filename)
+                    for filename in valid_files
+                }
+                if valid_paths:
+                    self._record_existing_outputs(job_id, valid_paths)
                 user_stopped = stop_event.is_set() and not self._shutdown_event.is_set()
-                if self._shutdown_event.is_set():
+                was_finalizing = self.get_job(job_id).status == "finalizing"
+                if self._shutdown_event.is_set() and not (
+                    was_finalizing and valid_files and not fatal_process_error
+                ):
                     status = "interrupted"
                 elif user_stopped and valid_files:
                     status = "completed"
@@ -1601,10 +1835,16 @@ class JobManager:
                         active.error_message = None
                         active.error_code = None
                         warning = None
-                        if skipped_fragments:
+                        if active.live_skipped_fragments:
                             warning = LIVE_FRAGMENT_WARNING
-                        elif return_code != 0:
-                            warning = LIVE_NONZERO_WARNING
+                        if return_code != 0:
+                            warning = self._merge_warning(warning, LIVE_NONZERO_WARNING)
+                        if active.live_transient_issue:
+                            warning = self._merge_warning(warning, LIVE_TRANSIENT_WARNING)
+                        if active.live_nonfatal_error:
+                            warning = self._merge_warning(
+                                warning, LIVE_NONFATAL_ERROR_WARNING
+                            )
                         if user_stopped:
                             active.metadata["stopped_by_user"] = True
                             self._append_log_line(
@@ -1634,11 +1874,13 @@ class JobManager:
                 LOGGER.exception("Błąd procesu live %s", job_id)
                 if self._shutdown_event.is_set() or stop_event.is_set():
                     with self._lock:
-                        self._finish(
-                            self._jobs[job_id],
-                            "interrupted",
-                            error_code=DOWNLOAD_STOPPED,
-                        )
+                        active = self._jobs.get(job_id)
+                        if active:
+                            self._finish(
+                                active,
+                                "interrupted",
+                                error_code=DOWNLOAD_STOPPED,
+                            )
                     return
                 self._fail(
                     job_id,
@@ -1649,6 +1891,281 @@ class JobManager:
                 with self._lock:
                     self._live_processes.pop(job_id, None)
                     self._stop_events.pop(job_id, None)
+                    self._blocking_file_operations.pop(job_id, None)
+                    self._live_existing_snapshots.pop(job_id, None)
+                    self._live_threads.pop(job_id, None)
+
+    @staticmethod
+    def _read_live_process_output(
+        stream: Any, output_queue: queue.Queue[str], finished: threading.Event
+    ) -> None:
+        try:
+            for line in stream:
+                output_queue.put(line)
+        finally:
+            finished.set()
+
+    def _snapshot_live_outputs(self) -> dict[str, tuple[int, int]]:
+        """Capture existing top-level live outputs so old recordings are never reused."""
+
+        snapshot: dict[str, tuple[int, int]] = {}
+        try:
+            candidates = self.file_service.download_dir.iterdir()
+            for path in candidates:
+                try:
+                    if path.is_file():
+                        stat = path.stat()
+                        snapshot[path.relative_to(self.file_service.download_dir).as_posix()] = (
+                            stat.st_size,
+                            stat.st_mtime_ns,
+                        )
+                except OSError:
+                    continue
+        except OSError:
+            LOGGER.warning("Nie można odczytać istniejących plików przed nagrywaniem LIVE.")
+        return snapshot
+
+    @staticmethod
+    def _live_paths_signature(
+        paths: set[Path],
+    ) -> tuple[tuple[str, int, int], ...]:
+        signature: list[tuple[str, int, int]] = []
+        for path in paths:
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            signature.append((str(path), stat.st_size, stat.st_mtime_ns))
+        return tuple(sorted(signature))
+
+    def _set_live_finalizing(self, job: Job) -> None:
+        """Persist the non-cancellable stage entered when output merging begins."""
+
+        job.status = "finalizing"
+        job.speed = None
+        job.eta = None
+        job.live_status_message = "Scalanie obrazu i dźwięku"
+        self._blocking_file_operations[job.job_id] = "merging"
+        self._append_log_line(job, "[live] Finalizowanie nagrania: scalanie obrazu i dźwięku.")
+        self._persist_jobs()
+
+    def _mark_live_finalizing(self, job_id: str, reason: str) -> bool:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job or job.status != "downloading":
+                return False
+            self._set_live_finalizing(job)
+            self._append_log_line(job, f"[live] {reason}")
+            return True
+
+    def _log_live_watchdog(self, job_id: str, message: str) -> None:
+        LOGGER.warning("[live watchdog %s] %s", job_id[:8], message)
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job:
+                self._append_log_line(job, f"[watchdog] {message}")
+                self._persist_jobs()
+
+    def _promote_running_live_finalizers(self) -> None:
+        with self._lock:
+            active = [
+                (job_id, process)
+                for job_id, process in self._live_processes.items()
+                if self._jobs.get(job_id)
+                and self._jobs[job_id].status == "downloading"
+                and process.poll() is None
+            ]
+        for job_id, process in active:
+            if self._live_ffmpeg_processes(process.pid):
+                self._mark_live_finalizing(
+                    job_id,
+                    "Wykryto aktywny proces FFmpeg przed zamknięciem aplikacji.",
+                )
+
+    @staticmethod
+    def _read_process_group_processes(group_id: int) -> list[tuple[int, list[str]]]:
+        proc_dir = Path("/proc")
+        if proc_dir.is_dir():
+            matches: list[tuple[int, list[str]]] = []
+            for entry in proc_dir.iterdir():
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    stat_text = (entry / "stat").read_bytes().decode(
+                        "utf-8", errors="replace"
+                    )
+                    _, _, stat_tail = stat_text.rpartition(")")
+                    stat_fields = stat_tail.strip().split()
+                    process_group = int(stat_fields[2])
+                    raw = (entry / "cmdline").read_bytes()
+                except (OSError, ValueError, IndexError):
+                    continue
+                if process_group != group_id or not raw:
+                    continue
+                args = [
+                    part.decode("utf-8", errors="replace")
+                    for part in raw.split(b"\0")
+                    if part
+                ]
+                if args:
+                    matches.append((int(entry.name), args))
+            return matches
+        try:
+            result = subprocess.run(
+                ["ps", "-eo", "pid=,pgid=,args="],
+                capture_output=True,
+                check=False,
+                text=True,
+                timeout=5,
+            )
+        except (
+            OSError,
+            subprocess.TimeoutExpired,
+            subprocess.SubprocessError,
+            TypeError,
+        ):
+            return []
+        matches = []
+        for line in result.stdout.splitlines():
+            values = line.strip().split(maxsplit=2)
+            if len(values) != 3:
+                continue
+            try:
+                pid, process_group = int(values[0]), int(values[1])
+            except ValueError:
+                continue
+            if process_group == group_id:
+                matches.append((pid, values[2].split()))
+        return matches
+
+    def _live_ffmpeg_processes(self, process_group_id: int) -> list[int]:
+        return [
+            pid
+            for pid, args in self._read_process_group_processes(process_group_id)
+            if args and "ffmpeg" in Path(args[0]).name.casefold()
+        ]
+
+    def _finalizer_process_running(self, job: Job) -> bool:
+        candidates: list[Path] = []
+        for filename in job.live_candidate_files or []:
+            try:
+                candidates.append(
+                    self.file_service.resolve_download(filename, require_exists=False)
+                )
+            except (FileNotFoundError, OSError, ValueError):
+                continue
+        if not candidates:
+            return False
+        for _, args in self._list_process_command_lines():
+            if not args or "ffmpeg" not in Path(args[0]).name.casefold():
+                continue
+            for arg in args:
+                candidate_arg = Path(arg.strip("\"'"))
+                for candidate in candidates:
+                    if arg == str(candidate) or (
+                        candidate_arg.parent == candidate.parent
+                        and candidate_arg.name.startswith(candidate.name + ".")
+                    ):
+                        return True
+        return False
+
+    def _recover_finalizing_jobs(self) -> None:
+        for job in self.list_jobs():
+            if job.status == "finalizing":
+                self._executor.submit(self._recover_live_finalization, job.job_id)
+
+    def _recover_live_finalization(self, job_id: str) -> None:
+        with self._slots:
+            previous_signature: tuple[tuple[str, int, int], ...] | None = None
+            stable_samples = 0
+            started = time.monotonic()
+            last_diagnostic = started
+            while not self._shutdown_event.is_set():
+                with self._lock:
+                    job = self._jobs.get(job_id)
+                    if not job or job.status != "finalizing":
+                        return
+                    snapshot = Job(**asdict(job))
+                if self._finalizer_process_running(snapshot):
+                    stable_samples = 0
+                    previous_signature = None
+                    now = time.monotonic()
+                    if now - last_diagnostic >= self.live_finalizing_timeout_seconds:
+                        self._log_live_watchdog(
+                            job_id,
+                            "Po restarcie nadal działa FFmpeg; monitoruję plik i nie przerywam scalania.",
+                        )
+                        last_diagnostic = now
+                    self._shutdown_event.wait(LIVE_FINALIZATION_RECOVERY_POLL_SECONDS)
+                    continue
+
+                signature = self._live_paths_signature(
+                    {
+                        self.file_service.resolve_download(filename, require_exists=False)
+                        for filename in snapshot.live_candidate_files
+                    }
+                )
+                if signature and signature == previous_signature:
+                    stable_samples += 1
+                else:
+                    stable_samples = 0
+                previous_signature = signature
+                if stable_samples >= 2 or time.monotonic() - started >= 5.0:
+                    valid_files = self._valid_live_outputs(
+                        snapshot.live_candidate_files, snapshot
+                    )
+                    if valid_files:
+                        valid_paths = {
+                            self.file_service.resolve_download(filename)
+                            for filename in valid_files
+                        }
+                        self._record_existing_outputs(job_id, valid_paths)
+                        with self._lock:
+                            active = self._jobs.get(job_id)
+                            if not active or active.status != "finalizing":
+                                return
+                            active.output_files = valid_files
+                            active.output_file = valid_files[0]
+                            active.downloaded_bytes = self._output_size(valid_files)
+                            active.total_bytes = active.downloaded_bytes
+                            active.progress = 100.0
+                            active.error_message = None
+                            active.error_code = None
+                            if active.live_skipped_fragments:
+                                active.warning_message = self._merge_warning(
+                                    active.warning_message, LIVE_FRAGMENT_WARNING
+                                )
+                            if active.live_transient_issue:
+                                active.warning_message = self._merge_warning(
+                                    active.warning_message, LIVE_TRANSIENT_WARNING
+                                )
+                            if active.live_nonfatal_error:
+                                active.warning_message = self._merge_warning(
+                                    active.warning_message, LIVE_NONFATAL_ERROR_WARNING
+                                )
+                            if active.duration is None:
+                                active.duration = self._probe_live_duration(valid_files[0])
+                            self._finish(active, "completed")
+                    else:
+                        with self._lock:
+                            active = self._jobs.get(job_id)
+                            if active and active.status == "finalizing":
+                                active.error_message = (
+                                    "Restart przerwał finalizację; pliki częściowe zachowano "
+                                    "do ręcznej diagnostyki."
+                                )
+                                self._append_log_line(
+                                    active,
+                                    "[startup] Nie wykryto aktywnego FFmpeg ani poprawnego, "
+                                    "stabilnego wyniku; pozostawiono pliki częściowe.",
+                                )
+                                self._finish(
+                                    active,
+                                    "interrupted",
+                                    error_code=DOWNLOAD_STOPPED,
+                                )
+                    return
+                self._shutdown_event.wait(LIVE_FINALIZATION_RECOVERY_POLL_SECONDS)
 
     def _run_live_wait(self, job_id: str) -> None:
         stop_event = self._stop_events[job_id]
@@ -1701,20 +2218,39 @@ class JobManager:
                 with self._lock:
                     if self._stop_events.get(job_id) is stop_event:
                         self._stop_events.pop(job_id, None)
+                    self._live_threads.pop(job_id, None)
 
     def _parse_live_line(self, job_id: str, line: str, paths: set[Path]) -> None:
         progress_match = PROGRESS_RE.search(line.strip())
         destination_match = DESTINATION_RE.search(line.strip())
+        if progress_match:
+            reported_progress = float(progress_match.group("progress"))
+            with self._lock:
+                job = self._jobs.get(job_id)
+                if job:
+                    job.progress = min(reported_progress, 99.0)
+                    job.speed = progress_match.group("speed")
+                    job.eta = progress_match.group("eta")
+        if not destination_match:
+            return
+        path = Path(destination_match.group("path").strip("\"'")).resolve()
+        if not self.file_service.is_managed_file(path):
+            return
+        paths.add(path)
+        relative = path.relative_to(self.file_service.download_dir).as_posix()
         with self._lock:
-            job = self._jobs[job_id]
-            if progress_match:
-                job.progress = float(progress_match.group("progress"))
-                job.speed = progress_match.group("speed")
-                job.eta = progress_match.group("eta")
-        if destination_match:
-            path = Path(destination_match.group("path").strip("\"'")).resolve()
-            if self.file_service.is_managed_file(path):
-                paths.add(path)
+            job = self._jobs.get(job_id)
+            if job and relative not in job.live_candidate_files:
+                snapshot = self._live_existing_snapshots.get(job_id, {})
+                baseline = snapshot.get(relative)
+                job.live_candidate_files.append(relative)
+                job.live_candidate_baselines[relative] = list(baseline) if baseline else None
+                self._persist_jobs()
+        if "merging formats into" in line.casefold():
+            self._mark_live_finalizing(
+                job_id,
+                "Rozpoczęto scalanie obrazu i dźwięku.",
+            )
 
     @staticmethod
     def _is_live_end_fragment_line(line: str) -> bool:
@@ -1723,13 +2259,11 @@ class JobManager:
 
     @classmethod
     def _is_fatal_live_process_line(cls, line: str) -> bool:
-        """Classify terminal failures without treating known live gaps as fatal."""
+        """Recognize critical process errors; ordinary yt-dlp errors are contextual."""
 
         if cls._is_live_end_fragment_line(line):
             return False
         normalized = " ".join(line.casefold().split())
-        if "error:" in normalized:
-            return True
         return any(
             marker in normalized
             for marker in (
@@ -1737,9 +2271,48 @@ class JobManager:
                 "permission denied",
                 "read-only file system",
                 "ffmpeg conversion failed",
+                "postprocessing: ffmpeg",
                 "postprocessing failed",
+                "merging formats failed",
+                "error opening output files",
+                "error writing trailer",
+                "conversion failed",
                 "unable to write",
                 "input/output error",
+                "disk quota exceeded",
+                "disk full",
+                "not enough space",
+                "invalid data found when processing input",
+                "ffmpeg exited with code",
+                "ffmpeg returned error",
+            )
+        )
+
+    @classmethod
+    def _is_transient_live_process_line(cls, line: str) -> bool:
+        """Recognize recoverable network errors that should not stop an active live."""
+
+        if cls._is_live_end_fragment_line(line):
+            return False
+        normalized = " ".join(line.casefold().split())
+        return any(
+            marker in normalized
+            for marker in (
+                "timed out",
+                "timeout",
+                "connection reset",
+                "connection aborted",
+                "temporary failure",
+                "network is unreachable",
+                "remote end closed connection",
+                "incomplete read",
+                "http error 408",
+                "http error 429",
+                "http error 5",
+                "http error 502",
+                "http error 503",
+                "http error 504",
+                "server returned 5",
             )
         )
 
@@ -1766,9 +2339,12 @@ class JobManager:
                     job.downloaded_bytes = size
                     job.total_bytes = size
                 self._last_live_size_update[job_id] = now_monotonic
-            if job.started_at:
+            if job.started_at and job.status != "finalizing":
                 job.live_elapsed_seconds = self._seconds_since(job.started_at)
-            job.live_status_message = self._live_status_message(job)
+            if job.status == "finalizing":
+                job.live_status_message = "Scalanie obrazu i dźwięku"
+            else:
+                job.live_status_message = self._live_status_message(job)
             if append_status_log:
                 self._append_log_line(job, f"[live] {job.live_status_message}")
             self._persist_progress(job)
@@ -1805,7 +2381,9 @@ class JobManager:
                     LOGGER.warning("Pominięto wynik poza katalogiem pobrań: %s", path)
         return files
 
-    def _valid_live_outputs(self, filenames: list[str]) -> list[str]:
+    def _valid_live_outputs(
+        self, filenames: list[str], job: Job | None = None
+    ) -> list[str]:
         valid: list[str] = []
         for filename in filenames:
             if YTDLP_FORMAT_PART_RE.search(Path(filename).name):
@@ -1815,11 +2393,48 @@ class JobManager:
                 path = self.file_service.resolve_download(filename)
             except (FileNotFoundError, OSError, ValueError):
                 continue
-            if self.file_service.is_valid_media_file(path):
+            baseline = (job.live_candidate_baselines or {}).get(filename) if job else None
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            if baseline and (stat.st_size, stat.st_mtime_ns) == tuple(baseline):
+                LOGGER.info("Pominięto wcześniejszy plik live bez zmian: %s", filename)
+                continue
+            probe = self.file_service.probe_media_file(path)
+            expected_value = (
+                (job.metadata or {}).get("live_expected_streams", [])
+                if job and isinstance(job.metadata, dict)
+                else []
+            )
+            expected_streams = (
+                {str(value) for value in expected_value}
+                if isinstance(expected_value, (list, tuple, set))
+                else set()
+            )
+            if (
+                probe
+                and (not expected_streams or expected_streams.issubset(probe["stream_types"]))
+                and (
+                    probe["duration_seconds"] is None
+                    or probe["duration_seconds"] > 0
+                )
+            ):
                 valid.append(filename)
+                if job and job.duration is None and probe["duration_seconds"] is not None:
+                    job.duration = max(1, int(round(probe["duration_seconds"])))
             else:
                 LOGGER.warning("Odrzucono niepoprawny wynik zapisu live: %s", path)
         return valid
+
+    def _probe_live_duration(self, filename: str) -> int | None:
+        try:
+            path = self.file_service.resolve_download(filename)
+        except (FileNotFoundError, OSError, ValueError):
+            return None
+        probe = self.file_service.probe_media_file(path)
+        duration = probe.get("duration_seconds") if probe else None
+        return max(1, int(round(duration))) if duration is not None and duration > 0 else None
 
     def _cleanup_live_part_files(self, paths: set[Path]) -> None:
         for path in paths:
@@ -2088,10 +2703,12 @@ class JobManager:
             if self._shutdown_event.is_set() and job.status == "interrupted":
                 LOGGER.info("Pomijam oznaczenie %s jako error podczas shutdownu.", job_id)
                 return
+            was_live_finalizing = job.is_live and job.status == "finalizing"
             self._append_log_line(job, f"[error] {message}")
             job.error_message = message
             self._finish(job, "error", error_code=error_code_for_message(message))
-            self._schedule_auto_retry(job)
+            if not was_live_finalizing:
+                self._schedule_auto_retry(job)
 
     def _load_jobs(self) -> None:
         """Restore persisted jobs and mark unfinished work as interrupted."""
@@ -2117,7 +2734,7 @@ class JobManager:
             except TypeError as error:
                 LOGGER.warning("Pominięto niepoprawny rekord zadania: %s", error)
                 continue
-            if job.status in self.ACTIVE_STATUSES:
+            if job.status in self.ACTIVE_STATUSES and job.status != "finalizing":
                 job.status = "interrupted"
                 job.finished_at = now_iso()
                 job.speed = None

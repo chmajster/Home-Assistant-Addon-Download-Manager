@@ -64,6 +64,12 @@
     </article>
   </section>
 
+  {% if job.warning_message %}
+    <div class="alert alert-warning" role="status">
+      <strong>Ostrzeżenie:</strong> {{ job.warning_message }}
+    </div>
+  {% endif %}
+
   <section class="job-detail-grid">
     {% if job.status == "completed" and job.output_file %}
       <article id="job-thumbnails" class="card app-card job-detail-wide">

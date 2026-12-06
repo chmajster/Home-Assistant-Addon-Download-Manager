@@ -1969,7 +1969,7 @@
   let jobsQuery = "";
   let jobsSort = "newest";
 
-  const activeFilterStatuses = new Set(["downloading", "stopping"]);
+  const activeFilterStatuses = new Set(["downloading", "stopping", "finalizing"]);
   const queuedFilterStatuses = new Set(["pending", "waiting"]);
   const isActiveJob = (job) => activeJobStatuses.has(job.status);
   const isRemovableJob = (job) => job.can_delete === true;
@@ -2062,7 +2062,7 @@
   };
 
   const statusClass = (status) => ({
-    downloading: "library-status-active", stopping: "library-status-stopped",
+    downloading: "library-status-active", finalizing: "library-status-active", stopping: "library-status-stopped",
     pending: "library-status-queued", waiting: "library-status-queued",
     completed: "library-status-completed", error: "library-status-error",
     stopped: "library-status-stopped", interrupted: "library-status-stopped",

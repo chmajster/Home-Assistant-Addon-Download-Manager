@@ -75,10 +75,15 @@ class ProcessJobManager(JobManager):
         return super().stop_download(job_id)
 
     def shutdown(self, timeout: float = 20.0) -> None:
+        self._promote_running_live_finalizers()
         for job in self.list_jobs():
-            if job.status in self.ACTIVE_STATUSES:
+            if job.status in self.ACTIVE_STATUSES and job.status != JobStatus.FINALIZING:
                 ensure_job_transition(job.status, JobStatus.INTERRUPTED)
         super().shutdown(timeout=timeout)
+
+    def _set_live_finalizing(self, job: Any) -> None:
+        ensure_job_transition(job.status, JobStatus.FINALIZING)
+        super()._set_live_finalizing(job)
 
     def _prepare_regular_download(
         self,

@@ -28,6 +28,9 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "nfs_password": "",
     "nfs_mount_options": "vers=4",
     "max_concurrent_jobs": 2,
+    "live_watchdog_no_progress_seconds": 180,
+    "live_watchdog_end_check_seconds": 300,
+    "live_finalizing_timeout_seconds": 900,
     "min_free_space_gb": 1.0,
     "allow_external_port": False,
     "enable_ha_events": False,
@@ -59,6 +62,9 @@ class HomeAssistantOptions:
     nfs_password: str
     nfs_mount_options: str
     max_concurrent_jobs: int
+    live_watchdog_no_progress_seconds: int
+    live_watchdog_end_check_seconds: int
+    live_finalizing_timeout_seconds: int
     min_free_space_gb: float
     allow_external_port: bool
     enable_ha_events: bool
@@ -218,6 +224,15 @@ def load_options() -> HomeAssistantOptions:
         nfs_password=_validated_text(values["nfs_password"], max_length=300),
         nfs_mount_options=_validated_text(values["nfs_mount_options"], "vers=4"),
         max_concurrent_jobs=_validated_int(values["max_concurrent_jobs"], 2, 1, 5),
+        live_watchdog_no_progress_seconds=_validated_int(
+            values["live_watchdog_no_progress_seconds"], 180, 30, 86400
+        ),
+        live_watchdog_end_check_seconds=_validated_int(
+            values["live_watchdog_end_check_seconds"], 300, 30, 86400
+        ),
+        live_finalizing_timeout_seconds=_validated_int(
+            values["live_finalizing_timeout_seconds"], 900, 30, 86400
+        ),
         min_free_space_gb=_validated_float(values["min_free_space_gb"], 1.0, 0.0, 1024.0),
         allow_external_port=_validated_bool(values["allow_external_port"], False),
         enable_ha_events=_validated_bool(values["enable_ha_events"], False),

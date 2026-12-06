@@ -24,6 +24,9 @@ class AppConfig:
     jobs_dir: Path
     history_file: Path
     max_concurrent_jobs: int
+    live_watchdog_no_progress_seconds: int
+    live_watchdog_end_check_seconds: int
+    live_finalizing_timeout_seconds: int
     min_free_space_gb: float
     allow_external_port: bool
     enable_ha_events: bool
@@ -55,6 +58,9 @@ class AppConfig:
             jobs_dir=jobs_dir,
             history_file=jobs_dir / "history.json",
             max_concurrent_jobs=options.max_concurrent_jobs,
+            live_watchdog_no_progress_seconds=options.live_watchdog_no_progress_seconds,
+            live_watchdog_end_check_seconds=options.live_watchdog_end_check_seconds,
+            live_finalizing_timeout_seconds=options.live_finalizing_timeout_seconds,
             min_free_space_gb=options.min_free_space_gb,
             allow_external_port=options.allow_external_port,
             enable_ha_events=options.enable_ha_events,

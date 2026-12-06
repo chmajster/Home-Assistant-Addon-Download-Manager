@@ -21,7 +21,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from app import create_app
-from app.i18n import TRANSLATIONS
+from app.i18n import TRANSLATIONS, localize_job
 from app.routes.request_parsing import _bulk_url_candidates
 from app.routes.web import _automatic_download_type
 from app.services.auto_tags import generate_auto_tags
@@ -3126,6 +3126,8 @@ class MediaUrlTestCase(unittest.TestCase):
 
         self.assertIn("--live-from-start", command)
         self.assertNotIn("--live-from-start", command_without_start)
+        self.assertIn("--no-overwrites", command)
+        self.assertIn("--no-overwrites", command_without_start)
         self.assertIn("--extractor-args", command)
         self.assertIn(
             "youtube:player_client=default,mweb,web_embedded",
@@ -3318,6 +3320,26 @@ class HomeAssistantOptionsTestCase(unittest.TestCase):
             return_value={"ui_language": "de"},
         ):
             self.assertEqual(load_options().ui_language, "pl")
+
+    def test_live_watchdog_options_have_safe_defaults_and_bounds(self) -> None:
+        with patch("app.services.ha_options._read_json", return_value={}):
+            defaults = load_options()
+        self.assertEqual(defaults.live_watchdog_no_progress_seconds, 180)
+        self.assertEqual(defaults.live_watchdog_end_check_seconds, 300)
+        self.assertEqual(defaults.live_finalizing_timeout_seconds, 900)
+
+        with patch(
+            "app.services.ha_options._read_json",
+            return_value={
+                "live_watchdog_no_progress_seconds": 240,
+                "live_watchdog_end_check_seconds": 420,
+                "live_finalizing_timeout_seconds": 1200,
+            },
+        ):
+            configured = load_options()
+        self.assertEqual(configured.live_watchdog_no_progress_seconds, 240)
+        self.assertEqual(configured.live_watchdog_end_check_seconds, 420)
+        self.assertEqual(configured.live_finalizing_timeout_seconds, 1200)
 
 
 class AutomaticDownloadRulesTestCase(unittest.TestCase):
@@ -4284,6 +4306,116 @@ class JobManagerTestCase(unittest.TestCase):
         self.assertIn("zapisano 2.0 KB", payload["live_status_message"])
         self.assertIn("tryb od poczatku live", payload["live_status_message"])
 
+    def test_live_finalizing_freezes_elapsed_time_and_disables_actions(self) -> None:
+        job = self.manager._new_job(
+            "https://youtu.be/live", "Live", "live", is_live=True
+        )
+        with self.manager._lock:
+            active = self.manager._jobs[job.job_id]
+            active.status = "downloading"
+            active.started_at = (datetime.now(UTC) - timedelta(minutes=10)).isoformat()
+            active.live_elapsed_seconds = 123
+            self.manager._live_existing_snapshots[job.job_id] = {}
+
+        self.manager._parse_live_line(
+            job.job_id,
+            f'[Merger] Merging formats into "{self.download_dir / "stream.mp4"}"',
+            set(),
+        )
+
+        with patch.object(self.manager, "_seconds_since", return_value=999):
+            payload = self.manager.job_dict(self.manager.get_job(job.job_id))
+        self.assertEqual(payload["status"], "finalizing")
+        self.assertEqual(payload["status_label"], "Finalizowanie nagrania")
+        self.assertEqual(localize_job(dict(payload), "pl")["status_label"], "Finalizowanie nagrania")
+        self.assertEqual(payload["live_elapsed_seconds"], 123)
+        self.assertEqual(payload["live_status_message"], "Scalanie obrazu i dźwięku")
+        self.assertFalse(payload["can_stop"])
+        self.assertFalse(payload["can_delete"])
+
+    def test_live_finalization_failure_is_not_automatically_retried(self) -> None:
+        job = self.manager._new_job(
+            "https://youtu.be/live", "Live", "live", is_live=True
+        )
+        with self.manager._lock:
+            self.manager._jobs[job.job_id].status = "finalizing"
+
+        self.manager._fail(job.job_id, "Finalizacja nie powiodła się.")
+
+        failed = self.manager.get_job(job.job_id)
+        self.assertEqual(failed.status, "error")
+        self.assertIsNone(failed.next_retry_at)
+        self.assertNotIn(job.job_id, self.manager._retry_timers)
+
+    def test_restart_recovers_a_stable_output_after_live_merging(self) -> None:
+        output = self.download_dir / "stream.mp4"
+        output.write_bytes(b"valid media")
+        job = self.manager._new_job(
+            "https://youtu.be/live", "Live", "live", is_live=True
+        )
+        with self.manager._lock:
+            active = self.manager._jobs[job.job_id]
+            active.status = "finalizing"
+            active.live_status_message = "Scalanie obrazu i dźwięku"
+            active.live_candidate_files = ["stream.mp4"]
+            active.live_candidate_baselines = {"stream.mp4": None}
+            active.live_skipped_fragments = True
+            self.manager._persist_jobs()
+
+        release_ffmpeg = threading.Event()
+        probe_result = {
+            "size_bytes": 11,
+            "mtime_ns": output.stat().st_mtime_ns,
+            "stream_types": ["audio", "video"],
+            "duration_seconds": 240.0,
+        }
+        with (
+            patch(
+                "app.services.job_manager.LIVE_FINALIZATION_RECOVERY_POLL_SECONDS",
+                0.01,
+            ),
+            patch.object(
+                JobManager,
+                "_finalizer_process_running",
+                side_effect=lambda _job: not release_ffmpeg.is_set(),
+            ),
+            patch.object(self.files, "probe_media_file", return_value=probe_result),
+        ):
+            restored = JobManager(
+                FakeMediaService(self.download_dir),
+                self.files,
+                max_concurrent_jobs=1,
+                jobs_file=self.manager.jobs_file,
+            )
+            try:
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    if not restored._slots.acquire(blocking=False):
+                        break
+                    restored._slots.release()
+                    time.sleep(0.01)
+                self.assertEqual(restored.get_job(job.job_id).status, "finalizing")
+                self.assertFalse(restored._slots.acquire(blocking=False))
+
+                release_ffmpeg.set()
+                completed = self._wait_for_status(job.job_id, "completed", restored)
+            finally:
+                release_ffmpeg.set()
+                restored._executor.shutdown(wait=True)
+
+        self.assertEqual(completed.output_file, "stream.mp4")
+        self.assertEqual(completed.duration, 240)
+        self.assertIn("fragment", completed.warning_message.casefold())
+        self.assertEqual(
+            localize_job(restored.job_dict(completed), "pl")["status_label"],
+            "Zakończone z ostrzeżeniem",
+        )
+        self.assertEqual(
+            localize_job(restored.job_dict(completed), "en")["status_label"],
+            "Completed with warning",
+        )
+        self.assertEqual(output.read_bytes(), b"valid media")
+
     def test_download_updates_url_fallback_title_from_extractor_metadata(self) -> None:
         manager = JobManager(
             TitleReportingMediaService(self.download_dir),
@@ -4702,6 +4834,8 @@ class JobManagerTestCase(unittest.TestCase):
         completed = self._run_fake_live(
             [
                 "ERROR: Did not get any data blocks\n",
+                "[download] fragment not found; Skipping fragment 2940 ...\n",
+                "[download] fragment not found; Skipping fragment 2941 ...\n",
                 "[download] 100% of 10.00MiB\n",
                 "[Merger] Merging formats into \"{output}\"\n",
                 "Deleting original file stream.f299.mp4\n",
@@ -4740,6 +4874,169 @@ class JobManagerTestCase(unittest.TestCase):
         self.assertEqual(completed.status, "completed")
         self.assertIn("niezerowego kodu", completed.warning_message)
 
+    def test_temporary_network_errors_do_not_fail_a_valid_live_output(self) -> None:
+        completed = self._run_fake_live(
+            [
+                "WARNING: The read operation timed out; retrying\n",
+                "[download] Destination: {output}\n",
+            ],
+            return_code=1,
+        )
+
+        self.assertEqual(completed.status, "completed")
+        self.assertIsNone(completed.error_message)
+        self.assertIn("problem sieciowy", completed.warning_message)
+
+    def test_silent_active_ffmpeg_stays_finalizing_and_keeps_its_queue_slot(self) -> None:
+        job = self.manager._new_job(
+            "https://youtu.be/fake-live", "Fake live", "live", is_live=True
+        )
+        stop_event = threading.Event()
+        release = threading.Event()
+        output = self.download_dir / "stream.mp4"
+        output_ready = threading.Event()
+        with self.manager._lock:
+            self.manager._stop_events[job.job_id] = stop_event
+
+        class FakeProcess:
+            pid = 12345
+
+            def __init__(self):
+                self.finished = threading.Event()
+                self.stdout = self._output()
+
+            def _output(self):
+                yield f"[download] Destination: {output}\n"
+                output.write_bytes(b"valid media")
+                yield f'[Merger] Merging formats into "{output}"\n'
+                output_ready.set()
+                release.wait(timeout=4)
+                self.finished.set()
+
+            def poll(self):
+                return 0 if self.finished.is_set() else None
+
+            def wait(self, timeout=None):
+                self.finished.wait(timeout=timeout)
+                return 0
+
+        probe_result = {
+            "size_bytes": 11,
+            "mtime_ns": 1,
+            "stream_types": ["audio", "video"],
+            "duration_seconds": 300.0,
+        }
+        self.manager.live_watchdog_no_progress_seconds = 1
+        self.manager.live_watchdog_end_check_seconds = 1
+        self.manager.live_finalizing_timeout_seconds = 0.05
+        thread = threading.Thread(target=self.manager._run_live, args=(job.job_id,))
+        self.manager._live_threads[job.job_id] = thread
+        shutdown_thread = threading.Thread(target=self.manager.shutdown)
+        try:
+            with (
+                patch("app.services.job_manager.LIVE_WATCHDOG_POLL_SECONDS", 0.01),
+                patch("app.services.job_manager.subprocess.Popen", return_value=FakeProcess()),
+                patch.object(self.manager, "_live_ffmpeg_processes", return_value=[4242]),
+                patch.object(self.manager, "_interrupt_process") as interrupt,
+                patch.object(self.files, "probe_media_file", return_value=probe_result),
+            ):
+                thread.start()
+                self.assertTrue(output_ready.wait(timeout=2))
+                self._wait_for_status(job.job_id, "finalizing")
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    active = self.manager.get_job(job.job_id)
+                    if any("Finalizacja jest nieaktywna" in line for line in active.log_lines):
+                        break
+                    time.sleep(0.01)
+
+                stopped = self.manager.stop_live(job.job_id)
+                self.assertEqual(stopped.status, "finalizing")
+                self.assertFalse(self.manager._slots.acquire(blocking=False))
+                interrupt.assert_not_called()
+                self.assertTrue(
+                    any("Finalizacja jest nieaktywna" in line for line in stopped.log_lines)
+                )
+                shutdown_thread.start()
+                time.sleep(0.03)
+                self.assertTrue(shutdown_thread.is_alive())
+                self.assertEqual(self.manager.get_job(job.job_id).status, "finalizing")
+                interrupt.assert_not_called()
+                release.set()
+                thread.join(timeout=4)
+                shutdown_thread.join(timeout=4)
+        finally:
+            release.set()
+            thread.join(timeout=4)
+            if shutdown_thread.ident is not None:
+                shutdown_thread.join(timeout=4)
+        self.assertFalse(thread.is_alive())
+        self.assertFalse(shutdown_thread.is_alive())
+        completed = self.manager.get_job(job.job_id)
+        self.assertEqual(completed.status, "completed")
+        self.assertEqual(completed.progress, 100.0)
+
+    def test_silent_stalled_process_is_diagnosed_without_timeout_kill(self) -> None:
+        job = self.manager._new_job(
+            "https://youtu.be/fake-live", "Fake live", "live", is_live=True
+        )
+        stop_event = threading.Event()
+        release = threading.Event()
+        reader_started = threading.Event()
+        with self.manager._lock:
+            self.manager._stop_events[job.job_id] = stop_event
+
+        class FakeProcess:
+            pid = 12345
+
+            def __init__(self):
+                self.finished = threading.Event()
+                self.stdout = self._output()
+
+            def _output(self):
+                reader_started.set()
+                release.wait(timeout=4)
+                self.finished.set()
+                if False:
+                    yield ""
+
+            def poll(self):
+                return 0 if self.finished.is_set() else None
+
+            def wait(self, timeout=None):
+                self.finished.wait(timeout=timeout)
+                return 0
+
+        self.manager.live_watchdog_no_progress_seconds = 0.03
+        self.manager.live_watchdog_end_check_seconds = 0.05
+        thread = threading.Thread(target=self.manager._run_live, args=(job.job_id,))
+        try:
+            with (
+                patch("app.services.job_manager.LIVE_WATCHDOG_POLL_SECONDS", 0.01),
+                patch("app.services.job_manager.subprocess.Popen", return_value=FakeProcess()),
+                patch.object(self.manager, "_live_ffmpeg_processes", return_value=[]),
+                patch.object(self.manager, "_interrupt_process") as interrupt,
+            ):
+                thread.start()
+                self.assertTrue(reader_started.wait(timeout=2))
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    active = self.manager.get_job(job.job_id)
+                    if any("Kontrola końca transmisji" in line for line in active.log_lines):
+                        break
+                    time.sleep(0.01)
+                active = self.manager.get_job(job.job_id)
+                self.assertEqual(active.status, "downloading")
+                self.assertTrue(
+                    any("Kontrola końca transmisji" in line for line in active.log_lines)
+                )
+                interrupt.assert_not_called()
+        finally:
+            release.set()
+            thread.join(timeout=4)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(self.manager.get_job(job.job_id).status, "error")
+
     def test_live_fragment_errors_without_output_fail(self) -> None:
         failed = self._run_fake_live(
             [
@@ -4753,6 +5050,20 @@ class JobManagerTestCase(unittest.TestCase):
         self.assertEqual(failed.status, "error")
         self.assertIsNone(failed.output_file)
 
+    def test_live_disk_full_error_fails_and_preserves_partial_output(self) -> None:
+        failed = self._run_fake_live(
+            [
+                "[download] Destination: {output}\\n",
+                "ERROR: [Errno 28] No space left on device\\n",
+            ],
+            return_code=1,
+        )
+
+        self.assertEqual(failed.status, "error")
+        self.assertIsNone(failed.output_file)
+        self.assertTrue(failed.error_message)
+        self.assertTrue((self.download_dir / "stream.mp4").is_file())
+
     def test_live_empty_or_corrupt_output_fails(self) -> None:
         for content, valid_media in ((b"", None), (b"corrupt", False)):
             with self.subTest(content=content):
@@ -4764,6 +5075,7 @@ class JobManagerTestCase(unittest.TestCase):
                 )
                 self.assertEqual(failed.status, "error")
                 self.assertEqual(failed.output_files, [])
+                self.assertTrue((self.download_dir / "stream.mp4").exists())
 
     def test_live_source_format_without_final_merged_file_fails(self) -> None:
         failed = self._run_fake_live(
@@ -4774,6 +5086,18 @@ class JobManagerTestCase(unittest.TestCase):
 
         self.assertEqual(failed.status, "error")
         self.assertEqual(failed.output_files, [])
+
+    def test_existing_live_file_is_not_overwritten_or_claimed_by_new_job(self) -> None:
+        original = b"previous valid recording"
+        failed = self._run_fake_live(
+            ["[download] Destination: {output}\n"],
+            return_code=0,
+            preexisting_content=original,
+        )
+
+        self.assertEqual(failed.status, "error")
+        self.assertIsNone(failed.output_file)
+        self.assertEqual((self.download_dir / "stream.mp4").read_bytes(), original)
 
     def test_live_fragment_warning_does_not_change_running_status(self) -> None:
         job = self.manager._new_job(
@@ -4787,8 +5111,15 @@ class JobManagerTestCase(unittest.TestCase):
             "[download] fragment not found; Skipping fragment 2062 ...",
             set(),
         )
+        self.manager._parse_live_line(
+            job.job_id,
+            "[download] 100% of 10.00MiB",
+            set(),
+        )
 
-        self.assertEqual(self.manager.get_job(job.job_id).status, "downloading")
+        active = self.manager.get_job(job.job_id)
+        self.assertEqual(active.status, "downloading")
+        self.assertEqual(active.progress, 99.0)
 
     def test_manual_live_stop_keeps_valid_media_without_error(self) -> None:
         stopped = self._run_fake_live(
@@ -4886,6 +5217,7 @@ class JobManagerTestCase(unittest.TestCase):
         valid_media: bool | None = True,
         stop_during_output: bool = False,
         output_name: str = "stream.mp4",
+        preexisting_content: bytes | None = None,
     ):
         job = self.manager._new_job(
             "https://youtu.be/fake-live", "Fake live", "live", is_live=True
@@ -4894,35 +5226,51 @@ class JobManagerTestCase(unittest.TestCase):
         with self.manager._lock:
             self.manager._stop_events[job.job_id] = stop_event
         output = self.download_dir / output_name
-        if create_output:
-            output.write_bytes(content)
+        if preexisting_content is not None:
+            output.write_bytes(preexisting_content)
         rendered_lines = [line.format(output=output) for line in lines]
 
         class FakeProcess:
             pid = 12345
 
             def __init__(self):
+                self.finished = threading.Event()
                 self.stdout = self._output()
 
             def _output(self):
                 for line in rendered_lines:
                     yield line
+                    if create_output and not output.exists():
+                        output.write_bytes(content)
                     if stop_during_output:
                         stop_event.set()
+                self.finished.set()
 
             def poll(self):
-                return None
+                return return_code if self.finished.is_set() else None
 
             def wait(self, timeout=None):
+                self.finished.wait(timeout=timeout)
                 return return_code
 
         validation = (
-            patch.object(self.files, "is_valid_media_file", return_value=valid_media)
+            patch.object(
+                self.files,
+                "probe_media_file",
+                return_value={
+                    "size_bytes": len(content),
+                    "mtime_ns": 1,
+                    "stream_types": ["video"],
+                    "duration_seconds": 600.0,
+                }
+                if valid_media
+                else None,
+            )
             if valid_media is not None
             else patch.object(
                 self.files,
-                "is_valid_media_file",
-                wraps=self.files.is_valid_media_file,
+                "probe_media_file",
+                wraps=self.files.probe_media_file,
             )
         )
         with (

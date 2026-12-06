@@ -1055,7 +1055,9 @@ STATUS_LABELS = {
         "downloading": "pobieranie",
         "waiting": "oczekuje na live",
         "stopping": "zatrzymywanie",
+        "finalizing": "Finalizowanie nagrania",
         "completed": "zakończone",
+        "completed_with_warning": "Zakończone z ostrzeżeniem",
         "error": "błąd",
         "stopped": "zatrzymane",
         "interrupted": "przerwane",
@@ -1065,7 +1067,9 @@ STATUS_LABELS = {
         "downloading": "downloading",
         "waiting": "waiting for live",
         "stopping": "stopping",
+        "finalizing": "finalizing recording",
         "completed": "completed",
+        "completed_with_warning": "Completed with warning",
         "error": "error",
         "stopped": "stopped",
         "interrupted": "interrupted",
@@ -1145,5 +1149,9 @@ def download_type_labels(language: object) -> dict[str, str]:
 
 def localize_job(job: dict[str, Any], language: object) -> dict[str, Any]:
     labels = status_labels(language)
-    job["status_label"] = labels.get(str(job.get("status") or ""), str(job.get("status") or ""))
+    status = str(job.get("status") or "")
+    if status == "completed" and job.get("warning_message"):
+        job["status_label"] = labels.get("completed_with_warning", labels["completed"])
+    else:
+        job["status_label"] = labels.get(status, status)
     return job

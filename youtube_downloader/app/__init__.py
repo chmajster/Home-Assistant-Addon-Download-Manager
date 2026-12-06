@@ -130,6 +130,15 @@ def create_app() -> Flask:
         max_concurrent_jobs=settings.max_concurrent_jobs,
         jobs_file=settings.jobs_dir / "queue.json",
         notifier=notifier,
+        live_watchdog_no_progress_seconds=getattr(
+            settings, "live_watchdog_no_progress_seconds", 180
+        ),
+        live_watchdog_end_check_seconds=getattr(
+            settings, "live_watchdog_end_check_seconds", 300
+        ),
+        live_finalizing_timeout_seconds=getattr(
+            settings, "live_finalizing_timeout_seconds", 900
+        ),
     )
 
     app.extensions["file_service"] = file_service

@@ -531,6 +531,7 @@ class MediaService:
             "yt_dlp",
             "--newline",
             "--continue",
+            "--no-overwrites",
             "--no-part",
             "--socket-timeout",
             "30",

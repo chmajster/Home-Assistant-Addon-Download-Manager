@@ -21,6 +21,9 @@ Opcje ustawia się na karcie **Konfiguracja** dodatku w Home Assistant:
 | `nfs_password` | pusty | Opcjonalne hasło, zapisywane jako pole typu password w opcjach dodatku |
 | `nfs_mount_options` | `vers=4` | Opcje montowania NFS używane jako opis konfiguracji udziału |
 | `max_concurrent_jobs` | `2` | Limit równoległych pobrań i zapisów live, od 1 do 5 |
+| `live_watchdog_no_progress_seconds` | `180` | Czas bez postępu LIVE przed wpisem diagnostycznym watchdogu |
+| `live_watchdog_end_check_seconds` | `300` | Czas bez aktywności LIVE przed kontrolą procesu i plików |
+| `live_finalizing_timeout_seconds` | `900` | Czas bez aktywności finalizacji przed wpisem diagnostycznym; nie przerywa działającego FFmpeg |
 | `min_free_space_gb` | `1` | Rezerwa wolnego miejsca w GiB wymagana przed uruchomieniem nowego zwykłego pobrania; `0` wyłącza rezerwę |
 | `allow_external_port` | `false` | Włącza dodatkowy dostęp do panelu bez Ingress; wymaga osobnego tokenu |
 | `external_access_token` | pusty | Token o długości co najmniej 20 znaków dla dostępu bez Ingress |
@@ -42,6 +45,9 @@ nfs_username: ""
 nfs_password: ""
 nfs_mount_options: vers=4
 max_concurrent_jobs: 2
+live_watchdog_no_progress_seconds: 180
+live_watchdog_end_check_seconds: 300
+live_finalizing_timeout_seconds: 900
 min_free_space_gb: 1
 allow_external_port: false
 external_access_token: ""

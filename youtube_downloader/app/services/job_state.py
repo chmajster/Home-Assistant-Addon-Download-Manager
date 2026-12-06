@@ -12,6 +12,7 @@ class JobStatus(StrEnum):
     WAITING = "waiting"
     DOWNLOADING = "downloading"
     STOPPING = "stopping"
+    FINALIZING = "finalizing"
     COMPLETED = "completed"
     ERROR = "error"
     STOPPED = "stopped"
@@ -43,6 +44,7 @@ ALLOWED_TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
     JobStatus.DOWNLOADING: frozenset(
         {
             JobStatus.STOPPING,
+            JobStatus.FINALIZING,
             JobStatus.COMPLETED,
             JobStatus.ERROR,
             JobStatus.STOPPED,
@@ -56,6 +58,13 @@ ALLOWED_TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
             JobStatus.COMPLETED,
             JobStatus.ERROR,
             JobStatus.STOPPED,
+            JobStatus.INTERRUPTED,
+        }
+    ),
+    JobStatus.FINALIZING: frozenset(
+        {
+            JobStatus.COMPLETED,
+            JobStatus.ERROR,
             JobStatus.INTERRUPTED,
         }
     ),

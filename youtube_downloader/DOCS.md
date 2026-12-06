@@ -67,6 +67,16 @@ Jeżeli `yt-dlp` zwróci status `was_live`, materiał jest traktowany jako zapis
 
 Bieżący `yt-dlp` nie ma osobnego extractora Instagram live. Dodatek obsługuje publiczne posty, reels, stories, tagi i profile Instagram zwracane przez extractor, ale nie deklaruje zapisu Instagram live.
 
+### Finalizowanie i watchdog
+
+Status `finalizing` pojawia się po komunikacie `Merging formats into` albo wykryciu procesu FFmpeg należącego do nagrania. Samo `100%` pobierania jednego strumienia ani komunikat o brakującym końcowym fragmencie nie kończą zadania. W finalizacji panel pokazuje „Finalizowanie nagrania” oraz „Scalanie obrazu i dźwięku”, zatrzymuje licznik czasu i zachowuje zajęty slot kolejki. Nie można wtedy zatrzymać, usunąć ani ponownie uruchomić zadania; błąd finalizacji nie uruchamia automatycznej próby ponownego nagrania.
+
+Po zakończeniu procesu aplikacja weryfikuje plik wskazany przez bieżące zadanie. `yt-dlp` otrzymuje `--no-overwrites`; sprawdzane są położenie w zarządzanym katalogu, niezerowy i stabilny rozmiar, strumienie audio/wideo oraz długość, jeżeli `ffprobe` ją udostępnia. Pliki `.part`, `.ytdl` i niescalone fragmenty `fNNN` nie są wynikami. Poprawny plik kończy zadanie ze statusem backendu `completed`, postępem 100% i bez błędu. Brakujące fragmenty, przejściowe problemy sieciowe lub niekrytyczne komunikaty trafiają do `warning_message`, a interfejs pokazuje „Zakończone z ostrzeżeniem”. Krytyczny błąd albo niepoprawny plik pozostawia pliki częściowe do diagnostyki.
+
+Watchdog sprawdza logi procesu, rozmiary plików, yt-dlp, FFmpeg i aktywność finalizacji. Opcje dodatku `live_watchdog_no_progress_seconds`, `live_watchdog_end_check_seconds` oraz `live_finalizing_timeout_seconds` mają domyślnie wartości 180, 300 i 900 sekund. Po przekroczeniu progów zapisuje diagnostykę; sam upływ czasu nie zabija działającego FFmpeg.
+
+Status i kandydaci wyniku są zapisywani w trwałym stanie zadania. Po restarcie dodatek monitoruje FFmpeg powiązany z plikiem, a po jego zakończeniu czeka na stabilny wynik i uruchamia tę samą walidację. Poprawny plik kończy odzyskiwane zadanie; gdy proces zniknął, a poprawnego wyniku nie ma, zadanie zostaje `interrupted`, a pliki częściowe pozostają na dysku.
+
 ## Lokalizacja plików
 
 Domyślny katalog:

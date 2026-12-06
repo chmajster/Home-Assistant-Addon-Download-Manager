@@ -150,26 +150,32 @@ class FileService:
     def is_valid_media_file(self, path: str | Path) -> bool:
         """Return true when ffprobe can read audio or video from a non-empty managed file."""
 
+        return self.probe_media_file(path) is not None
+
+    def probe_media_file(self, path: str | Path) -> dict[str, Any] | None:
+        """Return stable ffprobe details for a managed audio/video file."""
+
         try:
             candidate = Path(path).resolve()
         except OSError:
-            return False
+            return None
         if (
             not self.is_managed_file(candidate)
             or not candidate.is_file()
             or candidate.name.endswith((".part", ".ytdl"))
         ):
-            return False
+            return None
         try:
-            if candidate.stat().st_size <= 0:
-                return False
+            before = candidate.stat()
+            if before.st_size <= 0:
+                return None
             result = subprocess.run(
                 [
                     "ffprobe",
                     "-v",
                     "error",
                     "-show_entries",
-                    "stream=codec_type",
+                    "stream=codec_type,duration:format=duration",
                     "-of",
                     "json",
                     str(candidate),
@@ -180,15 +186,50 @@ class FileService:
                 timeout=30,
             )
             if result.returncode != 0:
-                return False
+                return None
             payload = json.loads(result.stdout or "{}")
         except (OSError, subprocess.TimeoutExpired, ValueError, json.JSONDecodeError):
-            return False
+            return None
+        try:
+            after = candidate.stat()
+        except OSError:
+            return None
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            return None
         streams = payload.get("streams") if isinstance(payload, dict) else None
-        return isinstance(streams, list) and any(
-            isinstance(stream, dict) and stream.get("codec_type") in {"audio", "video"}
-            for stream in streams
+        stream_types = sorted(
+            {
+                str(stream.get("codec_type"))
+                for stream in streams or []
+                if isinstance(stream, dict)
+                and stream.get("codec_type") in {"audio", "video"}
+            }
         )
+        if not stream_types:
+            return None
+        format_info = payload.get("format") if isinstance(payload, dict) else None
+        duration_value = format_info.get("duration") if isinstance(format_info, dict) else None
+        if duration_value is None:
+            duration_value = next(
+                (
+                    stream.get("duration")
+                    for stream in streams or []
+                    if isinstance(stream, dict) and stream.get("duration") is not None
+                ),
+                None,
+            )
+        try:
+            duration_seconds = float(duration_value) if duration_value is not None else None
+        except (TypeError, ValueError):
+            duration_seconds = None
+        if duration_seconds is not None and duration_seconds <= 0:
+            return None
+        return {
+            "size_bytes": after.st_size,
+            "mtime_ns": after.st_mtime_ns,
+            "stream_types": stream_types,
+            "duration_seconds": duration_seconds,
+        }
 
     def list_files(self) -> list[dict[str, Any]]:
         """List downloadable files from persistent storage."""

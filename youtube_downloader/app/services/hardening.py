@@ -203,6 +203,8 @@ def _runtime_stage(manager: Any, job: Any) -> str:
         return "waiting-live"
     if job.status == JobStatus.DOWNLOADING:
         return "recording-live" if job.is_live else "downloading"
+    if job.status == JobStatus.FINALIZING:
+        return "finalizing-live"
     if job.status == JobStatus.STOPPING:
         return "stopping"
     return str(job.status)
