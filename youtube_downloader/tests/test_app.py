@@ -21,7 +21,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from app import create_app
-from app.i18n import TRANSLATIONS, localize_job
+from app.i18n import TRANSLATIONS, frontend_catalog, localize_job
 from app.routes.request_parsing import _bulk_url_candidates
 from app.routes.web import _automatic_download_type
 from app.services.auto_tags import generate_auto_tags
@@ -1745,6 +1745,9 @@ class ApplicationTestCase(unittest.TestCase):
         self.assertEqual(TRANSLATIONS["en"]["index.quick_download"], "Download now")
         self.assertEqual(TRANSLATIONS["en"]["common.delete_entry"], "Delete entry")
         self.assertEqual(TRANSLATIONS["en"]["jobs.queue"], "Downloads and operations")
+
+        self.assertEqual(frontend_catalog("pl")["nav.go_jobs"], "Otwórz bibliotekę")
+        self.assertEqual(frontend_catalog("en")["nav.go_jobs"], "Open library")
 
         body = self.client.get("/jobs").get_data(as_text=True)
         self.assertIn("Biblioteka", body)

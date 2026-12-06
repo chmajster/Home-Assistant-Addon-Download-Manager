@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.110
+
+- Dodano etykietę linku do kolejki do katalogu tłumaczeń interfejsu.
+
 ## 1.3.109
 
 - Ulepszono kończenie nagrań LIVE: finalizacja FFmpeg, watchdog i odzyskiwanie po restarcie.

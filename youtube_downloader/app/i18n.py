@@ -1119,6 +1119,7 @@ def frontend_catalog(language: object) -> dict[str, str]:
     allowed_keys = {
         "nav.active_jobs",
         "nav.diagnostics",
+        "nav.go_jobs",
         "nav.jobs",
         "common.open_log",
         "result.select_all",
