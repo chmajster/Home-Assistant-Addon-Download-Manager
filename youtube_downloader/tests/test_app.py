@@ -721,6 +721,30 @@ class ApplicationTestCase(unittest.TestCase):
         self.assertNotIn('id="job-action-open"', body)
         self.assertNotIn('id="job-thumbnails"', body)
 
+    def test_cleanup_only_removes_selected_unchanged_temporary_files(self) -> None:
+        manager = self.app.extensions["job_manager"]
+        root = manager.file_service.download_dir
+        for name in ("live.mp4.part", "live.mp4", "live.mp4.ytdl", "live.mp4.part-Frag2"):
+            (root / name).write_bytes(b"data")
+        page = self.client.get("/jobs/cleanup").get_data(as_text=True)
+        keys = {name: key for key, (name, _) in manager.temporary_downloads().items()}
+        self.assertIn(keys["live.mp4.part"], page)
+        self.assertNotIn("live.mp4", keys)
+        (root / "live.mp4.ytdl").write_bytes(b"changed")
+        data = {
+            "_csrf_token": self._csrf_token(),
+            "file": [keys["live.mp4.part"], keys["live.mp4.ytdl"], "../live.mp4"],
+        }
+        self.client.post("/jobs/cleanup", data=data)
+        self.assertFalse((root / "live.mp4.part").exists())
+        for name in ("live.mp4", "live.mp4.ytdl", "live.mp4.part-Frag2"):
+            self.assertTrue((root / name).exists())
+        job = manager._new_job("https://youtu.be/abc", "Example", "best", is_live=True)
+        manager._jobs[job.job_id].status = "finalizing"
+        data["file"] = [keys["live.mp4.part-Frag2"]]
+        self.client.post("/jobs/cleanup", data=data)
+        self.assertTrue((root / "live.mp4.part-Frag2").exists())
+
     def test_inactive_job_can_be_deleted_from_jobs_page(self) -> None:
         manager = self.app.extensions["job_manager"]
         job = manager._new_job("https://youtu.be/abc", "Example", "best", is_live=False)

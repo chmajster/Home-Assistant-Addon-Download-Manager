@@ -43,6 +43,7 @@
               <input id="jobs-select-all" class="form-check-input" type="checkbox">
               <span class="form-check-label">{{ t('jobs.select_visible') }}</span>
             </label>
+            <a class="btn btn-sm btn-soft" href="{{ ingress_url('web.cleanup_downloads') }}">{{ t('cleanup.title') }}</a>
             <form id="jobs-retry-failed-form" method="post" action="{{ ingress_url('web.retry_failed_jobs') }}">
               <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
               <button id="jobs-retry-failed" class="btn btn-sm btn-soft" type="submit" disabled>{{ t('jobs.retry_failed') }}</button>

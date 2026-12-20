@@ -652,6 +652,46 @@ class JobManager:
             return "copying"
         return None
 
+    def cleanup_blocked(self) -> bool:
+        with self._lock:
+            if self._orphaned_processes:
+                self._detect_orphaned_ytdlp_processes(log_empty=False)
+            if self._orphaned_processes or self._live_processes or self._blocking_file_operations:
+                return True
+            return any(
+                job.status not in {"completed", "error", "interrupted", "stopped"}
+                or job.next_retry_at
+                for job in self._jobs.values()
+            )
+
+    def temporary_downloads(
+        self, *, delete_selected: set[str] | None = None
+    ) -> dict[str, tuple[str, int]]:
+        """List temporary files or delete and return only selected unchanged revisions."""
+        root = self.file_service.download_dir
+        files = {}
+        for path in root.rglob("*"):
+            if not re.search(r"\.(?:part(?:-Frag\d+(?:\.part)?)?|ytdl)$", path.name):
+                continue
+            name = path.relative_to(root).as_posix()
+            with self._lock:
+                if delete_selected is not None and self.cleanup_blocked():
+                    break
+                try:
+                    if path.is_symlink() or self.file_service.resolve_download(name) != path:
+                        continue
+                    info = path.stat()
+                    revision = (str(path), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+                    key = hashlib.sha256(repr(revision).encode()).hexdigest()
+                    if delete_selected is not None:
+                        if key not in delete_selected:
+                            continue
+                        path.unlink()
+                    files[key] = (name, info.st_size)
+                except (OSError, ValueError, RuntimeError):
+                    continue
+        return files
+
     def delete_job(self, job_id: str) -> None:
         """Delete one completed or still-queued job from the persistent queue."""
 

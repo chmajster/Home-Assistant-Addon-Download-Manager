@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.112
+
+- Dodano w zadaniach listę plików tymczasowych z rozmiarami i ręczne usuwanie wybranych pozostałości po pobieraniu przy nieaktywnej kolejce.
+
 ## 1.3.111
 
 - Podniesiono numer wersji wydania do 1.3.111; bez zmian funkcjonalnych.

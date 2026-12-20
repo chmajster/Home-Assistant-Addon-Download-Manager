@@ -246,6 +246,15 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "jobs.delete_selected": "Usuń zaznaczone",
         "jobs.clear": "Wyczyść listę",
         "jobs.retry_failed": "Ponów nieudane",
+        "cleanup.title": "Wyczyść pliki tymczasowe",
+        "cleanup.busy": "Poczekaj na zakończenie zadań i odśwież stronę.",
+        "cleanup.warning": (
+            "Lista obejmuje też zatrzymane pobrania. Po trwałym usunięciu plików "
+            "może być konieczne pobranie materiału od początku."
+        ),
+        "cleanup.remove": "Usuń zaznaczone na stałe",
+        "cleanup.empty": "Brak plików tymczasowych.",
+        "cleanup.result": "Usunięto plików: {removed}. Pominięto: {skipped}.",
         "jobs.active_stay": "Aktywne zadania pozostają na liście.",
         "jobs.error_panel": "Błędy pobierania",
         "jobs.error_summary_empty": "Nieudane zadania zwykle oznaczają problem z URL, siecią, miejscem na dysku albo wybranym formatem.",
@@ -765,6 +774,15 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "jobs.delete_selected": "Delete selected",
         "jobs.clear": "Clear list",
         "jobs.retry_failed": "Retry failed",
+        "cleanup.title": "Clean up temporary files",
+        "cleanup.busy": "Wait for jobs to finish and refresh this page.",
+        "cleanup.warning": (
+            "This list includes stopped downloads. Permanently deleting files "
+            "may require downloading from the beginning."
+        ),
+        "cleanup.remove": "Permanently delete selected files",
+        "cleanup.empty": "No temporary files found.",
+        "cleanup.result": "Files removed: {removed}. Skipped: {skipped}.",
         "jobs.active_stay": "Active jobs stay on the list.",
         "jobs.error_panel": "Download errors",
         "jobs.error_summary_empty": "Failed jobs usually mean a URL, network, disk space, or selected format problem.",

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from flask import current_app, flash, redirect, render_template, request, send_file
 
-from ..i18n import localize_job
+from ..i18n import localize_job, translate
 from ..services.bulk_operations import (
     create_download_archive,
     output_filenames,
@@ -36,6 +36,24 @@ from .shared import (
     ingress_url,
     web_bp,
 )
+
+
+@web_bp.route("/jobs/cleanup", methods=["GET", "POST"])
+def cleanup_downloads():
+    manager = _job_manager()
+    if request.method == "POST":
+        if _valid_form():
+            selected = set(request.form.getlist("file"))
+            removed = len(manager.temporary_downloads(delete_selected=selected))
+            skipped = len(selected) - removed
+            flash(
+                translate(_language(), "cleanup.result", removed=removed, skipped=skipped),
+                "warning" if skipped else "success",
+            )
+        return redirect(ingress_url("web.cleanup_downloads"))
+    blocked = manager.cleanup_blocked()
+    files = {} if blocked else manager.temporary_downloads()
+    return render_template("cleanup.html", blocked=blocked, files=files)
 
 
 @web_bp.post("/jobs/delete/<job_id>")

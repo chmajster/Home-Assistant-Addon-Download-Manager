@@ -1,5 +1,14 @@
 # Dokumentacja działania
 
+## Czyszczenie po nieudanym pobieraniu
+
+W zakładce **Zadania** wybierz **Wyczyść pliki tymczasowe**. Sprawdź nazwy
+i rozmiary w bieżącym katalogu pobierania, zaznacz zbędne pliki i wybierz
+**Usuń zaznaczone na stałe**. Lista obejmuje pliki `.part`, ich fragmenty
+i `.ytdl`, także po usunięciu wpisu zadania. Usunięcie danych zatrzymanego
+pobrania może wymusić pobieranie od początku. Czyszczenie jest zablokowane
+podczas pracy kolejki, w tym finalizacji LIVE. Zmienione pliki są pomijane.
+
 ## Analiza przez yt-dlp
 
 Po przesłaniu URL aplikacja sprawdza schemat, blokuje dane logowania i niestandardowe porty, a następnie najpierw wybiera konkretny extractor `yt-dlp`. Dla publicznej strony bez konkretnego extractora używa `EmbeddedMediaResolver`: weryfikuje publiczne adresy DNS, bezpiecznie śledzi przekierowania i maksymalnie kilka poziomów iframe, a następnie szuka elementów `video`/`source`, HLS, DASH oraz typowych konfiguracji JavaScript. Dopiero potwierdzone bezpośrednie źródło trafia do extractora Generic `yt-dlp`. Każdy znaleziony URL jest sprawdzany ponownie przed pobraniem.

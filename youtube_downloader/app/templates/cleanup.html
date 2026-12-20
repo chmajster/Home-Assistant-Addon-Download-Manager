@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}{{ t('cleanup.title') }}{% endblock %}
+{% block content %}
+  <a class="btn btn-soft mb-3" href="{{ ingress_url('web.jobs') }}">{{ t('nav.jobs') }}</a>
+  <h1 class="h3">{{ t('cleanup.title') }}</h1>
+  {% if blocked %}
+    <p>{{ t('cleanup.busy') }}</p>
+  {% elif files %}
+    <p class="alert alert-warning">{{ t('cleanup.warning') }}</p>
+    <form method="post" action="{{ ingress_url('web.cleanup_downloads') }}">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      {% for key, (name, size) in files.items() %}
+        <label class="d-flex gap-3 py-2 border-bottom">
+          <input type="checkbox" class="form-check-input flex-shrink-0" name="file" value="{{ key }}">
+          <span class="text-break">{{ name }}</span>
+          <span class="ms-auto text-nowrap">{{ size|filesizeformat(true) }}</span>
+        </label>
+      {% endfor %}
+      <button class="btn btn-danger mt-3" type="submit">{{ t('cleanup.remove') }}</button>
+    </form>
+  {% else %}
+    <p>{{ t('cleanup.empty') }}</p>
+  {% endif %}
+{% endblock %}
