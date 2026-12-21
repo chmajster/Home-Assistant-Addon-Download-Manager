@@ -1967,6 +1967,7 @@
   let knownJobStatuses = new Map();
   let jobsFilter = document.getElementById("jobs-filter-state")?.dataset.initialFilter || "all";
   let jobsQuery = "";
+  const jobsType = document.getElementById("jobs-type");
   let jobsSort = "newest";
 
   const activeFilterStatuses = new Set(["downloading", "stopping", "finalizing"]);
@@ -2415,9 +2416,18 @@
     interrupted: { matches: (job) => job.status === "interrupted", title: t("js.empty_no_interrupted"), copy: t("jobs.empty_interrupted_copy") },
   };
   if (!jobFilterConfig[jobsFilter]) jobsFilter = "all";
+  const libraryType = (job) => {
+    const tags = Array.isArray(job.auto_tags) ? job.auto_tags : [];
+    const type = job.metadata?.content_type;
+    if (job.is_live || type === "live" || tags.includes("live")) return "live";
+    if (type === "shorts" || tags.includes("shorts") || /\/shorts\//i.test(job.url.split(/[?#]/)[0])) return "shorts";
+    if (job.download_type === "audio" || type === "playlist" || tags.includes("playlist")) return "other";
+    return "video";
+  };
+  const matchesLibraryType = (job) => !jobsType || jobsType.value === "all" || libraryType(job) === jobsType.value;
   const matchesLibraryFilters = (job) => {
     const statusMatch = (jobFilterConfig[jobsFilter] || jobFilterConfig.all).matches(job);
-    return statusMatch && (!jobsQuery || job.search_value.includes(jobsQuery));
+    return statusMatch && matchesLibraryType(job) && (!jobsQuery || job.search_value.includes(jobsQuery));
   };
   const sortJobs = (jobs) => [...jobs].sort((left, right) => {
     if (jobsSort === "title") return left.title.localeCompare(right.title);
@@ -2478,7 +2488,7 @@
     });
     document.querySelectorAll("[data-jobs-filter-count]").forEach((count) => {
       const config = jobFilterConfig[count.dataset.jobsFilterCount] || jobFilterConfig.all;
-      setNodeText(count, lastSuccessfulJobs.filter(config.matches).length);
+      setNodeText(count, lastSuccessfulJobs.filter(matchesLibraryType).filter(config.matches).length);
     });
   };
 
@@ -2493,10 +2503,11 @@
     setNodeText(document.getElementById("jobs-result-count"), t("jobs.results", { count: visibleIds.size }));
     const empty = document.getElementById("jobs-empty");
     empty?.classList.toggle("d-none", visibleIds.size > 0);
-    const filtered = Boolean(jobsQuery || jobsFilter !== "all");
+    const hasQueryOrType = Boolean(jobsQuery || (jobsType && jobsType.value !== "all"));
+    const filtered = Boolean(hasQueryOrType || jobsFilter !== "all");
     const filterEmpty = jobFilterConfig[jobsFilter] || jobFilterConfig.all;
-    const emptyTitle = jobsQuery ? t("jobs.empty_search") : filterEmpty.title;
-    const emptyCopy = jobsQuery ? t("jobs.empty_search_copy") : filterEmpty.copy;
+    const emptyTitle = hasQueryOrType ? t("jobs.empty_search") : filterEmpty.title;
+    const emptyCopy = hasQueryOrType ? t("jobs.empty_search_copy") : filterEmpty.copy;
     setNodeText(document.getElementById("jobs-empty-title"), emptyTitle);
     setNodeText(document.getElementById("jobs-empty-copy"), emptyCopy);
     document.getElementById("jobs-empty-show-all")?.classList.toggle("d-none", !filtered);
@@ -2547,6 +2558,7 @@
     jobsQuery = event.target.value.trim().toLocaleLowerCase();
     updateLibraryPresentation();
   });
+  jobsType?.addEventListener("change", updateLibraryPresentation);
   document.getElementById("jobs-sort")?.addEventListener("change", (event) => {
     jobsSort = event.target.value;
     updateLibraryPresentation();
@@ -2554,6 +2566,7 @@
   document.getElementById("jobs-empty-show-all")?.addEventListener("click", () => {
     const search = document.getElementById("jobs-search");
     if (search) search.value = "";
+    if (jobsType) jobsType.value = "all";
     jobsQuery = "";
     setJobsFilter("all");
   });

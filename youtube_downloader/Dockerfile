@@ -4,7 +4,7 @@ FROM mwader/static-ffmpeg:8.1.2 AS ffmpeg
 
 FROM ${BUILD_FROM}
 
-ARG BUILD_VERSION="1.3.113"
+ARG BUILD_VERSION="1.3.114"
 ARG BUILD_ARCH="amd64"
 
 COPY --from=ffmpeg /ffmpeg /usr/local/bin/ffmpeg

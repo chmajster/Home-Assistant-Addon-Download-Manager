@@ -28,6 +28,15 @@
         <div class="library-toolbar-main">
           <div class="library-toolbar-meta">
             <div class="library-sort">
+              <label class="form-label small mb-0" for="jobs-type">{{ t('jobs.type_label') }}</label>
+              <select class="form-select form-select-sm" id="jobs-type">
+                <option value="all">{{ t('jobs.all') }}</option>
+                <option value="shorts">{{ t('jobs.shorts') }}</option>
+                <option value="live">LIVE</option>
+                <option value="video">{{ t('jobs.video') }}</option>
+              </select>
+            </div>
+            <div class="library-sort">
               <label class="form-label small mb-0" for="jobs-sort">{{ t('jobs.sort_label') }}</label>
               <select class="form-select form-select-sm" id="jobs-sort">
                 <option value="newest">{{ t('index.newest_first') }}</option>

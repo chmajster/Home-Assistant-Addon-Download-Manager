@@ -547,6 +547,9 @@ class ApplicationTestCase(unittest.TestCase):
         body = self.client.get("/jobs").get_data(as_text=True)
         self.assertIn('id="jobs-search"', body)
         self.assertIn('id="jobs-sort"', body)
+        self.assertIn('id="jobs-type"', body)
+        for media_type in ("shorts", "live", "video"):
+            self.assertIn(f'<option value="{media_type}">', body)
         self.assertIn('id="jobs-result-count"', body)
         self.assertIn('id="jobs-bulk-form"', body)
         self.assertNotIn('id="jobs-bulk-action"', body)
@@ -1801,7 +1804,7 @@ class ApplicationTestCase(unittest.TestCase):
         self.assertIn("Biblioteka jest pusta", body)
         script = self.client.get("/static/js/app.js").get_data(as_text=True)
         self.assertIn("const filterEmpty = jobFilterConfig[jobsFilter]", script)
-        self.assertIn("const emptyTitle = jobsQuery ?", script)
+        self.assertIn("const emptyTitle = hasQueryOrType ?", script)
         self.assertIn("const activeCount = jobs.filter(isActiveJob).length", script)
         self.assertIn('setNodeText(badge, activeCount)', script)
         self.assertIn('t("nav.active_jobs", { count: activeCount })', script)

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.114
+
+- Dodano w bibliotece filtr typu (Shorty, LIVE, Wideo) działający razem z wyszukiwaniem, statusem i zaznaczaniem wyników.
+
 ## 1.3.113
 
 - Przebudowano panel pobierania i górną nawigację w jasnym i ciemnym motywie, także na telefonach.
