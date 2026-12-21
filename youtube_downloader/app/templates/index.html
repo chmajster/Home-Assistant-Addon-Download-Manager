@@ -1,22 +1,33 @@
 {% extends "base.html" %}
 {% block title %}{{ t('index.title') }}{% endblock %}
 {% block content %}
-  <header class="page-heading">
-    <span class="eyebrow">Home Assistant</span>
-    <h1 id="download-heading" class="mb-2">{{ t('index.download_media') }}</h1>
-    <p class="section-copy mb-0">{{ t('index.download_media_copy') }}</p>
+  {% macro icon(path) -%}
+    <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="{{ path }}"/></svg>
+  {%- endmacro %}
+  <header class="download-hero">
+    <svg class="soundwave" viewBox="0 0 600 180" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="spectrum">
+          <stop stop-color="#75ebff" stop-opacity="0"/>
+          <stop offset=".38" stop-color="#54efff"/>
+          <stop offset=".75" stop-color="#aea0ff"/>
+          <stop offset="1" stop-color="#ff92e4"/>
+        </linearGradient>
+      </defs>
+      <g fill="none" stroke="url(#spectrum)" stroke-opacity=".62">
+        {% for i in range(32) %}
+          <path d="M0 90 C150 {{ 240 - i*6 }} 180 {{ -155 + i*11 }} 320 90 S500 {{ 330 - i*14 }} 620 {{ -60 + i*7 }}"/>
+        {% endfor %}
+      </g>
+    </svg>
+    <h1 id="download-heading">{{ t('index.download_media') }}</h1>
+    <p>{{ t('index.download_media_copy') }}</p>
   </header>
-  <section class="dashboard-stats" aria-label="{{ t('index.stats_label') }}">
-    <article class="stat-card"><span>{{ t('index.stat_active') }}</span><strong id="stat-active">—</strong></article>
-    <article class="stat-card"><span>{{ t('index.stat_queued') }}</span><strong id="stat-queued">—</strong></article>
-    <article class="stat-card"><span>{{ t('index.stat_errors') }}</span><strong id="stat-errors">—</strong></article>
-    <article class="stat-card"><span>{{ t('index.stat_free') }}</span><strong>{{ storage.free|filesize }}</strong></article>
-  </section>
   <div class="workspace-dashboard">
     <div class="workspace-primary">
       <section class="download-panel card app-card mb-3" aria-labelledby="new-download-heading">
         <div class="card-body">
-          <h2 id="new-download-heading" class="h5 mb-4">{{ workspace_labels.new_download }}</h2>
+          <h2 id="new-download-heading" class="panel-title">{{ icon('M10 13a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2') }} {{ workspace_labels.new_download }}</h2>
           <form action="{{ ingress_url('web.analyze') }}" method="post" class="download-form needs-validation" data-download-form data-jobs-url="{{ ingress_url('web.jobs') }}" aria-busy="false" novalidate>
             <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
             <input type="hidden" name="download_type" value="{{ app_settings.preferred_format or 'best' }}">
@@ -26,7 +37,9 @@
               <label for="media-url">{{ t('index.url_label') }}</label>
               <button class="btn btn-sm btn-soft url-clear-button" type="button" data-url-clear disabled aria-label="{{ t('index.clear_url') }}" title="{{ t('index.clear_url') }}">{{ t('index.clear') }}</button>
             </div>
-            <textarea class="form-control media-url" id="media-url" name="url" rows="3" placeholder="{{ t('index.url_placeholder') }}" required autocomplete="url" spellcheck="false" aria-describedby="download-hint download-feedback"></textarea>
+            <div class="download-input-group">
+              <textarea class="form-control media-url" id="media-url" name="url" rows="3" placeholder="{{ t('index.url_placeholder') }}" required autocomplete="url" spellcheck="false" aria-describedby="download-hint download-feedback"></textarea>
+            </div>
             <small class="workspace-hint" id="download-hint">{{ workspace_labels.shortcut }}</small>
             <div class="bulk-url-review mt-3" data-bulk-url-review hidden>
               <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
@@ -42,8 +55,8 @@
               <small class="bulk-url-summary text-body-secondary mt-2 d-block" data-bulk-url-summary aria-live="polite"></small>
             </div>
             <div class="workspace-download-actions">
-              <button class="btn btn-soft analyze-submit" type="submit"><span class="spinner-border spinner-border-sm me-2 d-none" aria-hidden="true"></span><span class="analyze-submit-label">{{ t('index.analyze') }}</span></button>
-              <button class="btn btn-primary quick-download-submit" type="submit" formaction="{{ ingress_url('web.start_download') }}" data-quick-download-submit><span class="spinner-border spinner-border-sm me-2 d-none" aria-hidden="true"></span><span class="quick-download-submit-label">{{ t('index.quick_download') }}</span></button>
+              <button class="btn btn-soft analyze-submit" type="submit"><span class="spinner-border spinner-border-sm me-2 d-none" aria-hidden="true"></span>{{ icon('M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6') }}<span class="analyze-submit-label">{{ t('index.analyze') }}</span></button>
+              <button class="btn btn-primary quick-download-submit" type="submit" formaction="{{ ingress_url('web.start_download') }}" data-quick-download-submit><span class="spinner-border spinner-border-sm me-2 d-none" aria-hidden="true"></span>{{ icon('M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5') }}<span class="quick-download-submit-label">{{ t('index.quick_download') }}</span></button>
             </div>
             <div class="analyze-loading alert alert-info mt-3 mb-0" role="status" aria-live="polite" hidden>
               <strong data-loading-title>{{ t('index.loading_analyze') }}</strong>
@@ -64,7 +77,9 @@
       <section class="card app-card mb-3" aria-labelledby="recent-downloads-heading">
         <div class="card-body p-3 p-lg-4">
           <div class="section-heading compact-heading">
-            <div><span class="eyebrow">{{ t('index.library') }}</span><h2 id="recent-downloads-heading" class="h5 mb-1">{{ t('index.recent_jobs') }}</h2><p class="section-copy mb-0">{{ t('index.recent_jobs_copy') }}</p></div>
+            <div><h2 id="recent-downloads-heading" class="h5 mb-1">{{ t('index.recent_jobs') }}</h2>
+              <p class="section-copy mb-0">{{ t('index.recent_jobs_copy') }}</p>
+            </div>
             <a class="btn btn-sm btn-soft" href="{{ ingress_url('web.jobs') }}">{{ t('nav.go_jobs') }}</a>
           </div>
           <div id="recent-downloads-list" class="library-list library-list-compact" data-library-limit="5"></div>
@@ -76,17 +91,36 @@
       </section>
     </div>
     <aside class="secondary-settings workspace-settings" aria-label="{{ t('index.config') }}">
-      <details class="settings-disclosure" open>
-        <summary>{{ t('index.disk_space') }}</summary>
-        <div class="settings-disclosure-body">
-          {% set used_percent = [100, [0, storage.used_percent|float]|max]|min %}
-          <div class="progress storage-progress mb-3" role="progressbar" aria-label="{{ t('index.disk_space') }}" aria-valuenow="{{ used_percent }}" aria-valuemin="0" aria-valuemax="100">
-            <div class="progress-bar{% if used_percent >= 90 %} bg-danger{% elif used_percent >= 75 %} bg-warning{% else %} bg-success{% endif %}" style="width: {{ used_percent }}%">{{ used_percent }}%</div>
+      <section class="app-card queue-summary" aria-label="{{ t('index.stats_label') }}">
+        <h2 class="panel-title">{{ t('jobs.queue') }}</h2>
+        {% for status, path in [
+          ('active', 'M3 12h4l3-8 4 16 3-8h4'),
+          ('queued', 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2'),
+          ('errors', 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v6m0 4h.01')
+        ] %}
+          <a class="queue-link queue-{{ status }}" href="{{ ingress_url('web.jobs', filter=status) }}">
+            {{ icon(path) }}{{ t('index.stat_' ~ status) }}
+            <strong id="stat-{{ status }}">—</strong>{{ icon('m9 6 6 6-6 6') }}
+          </a>
+        {% endfor %}
+      </section>
+      <section class="app-card disk-summary">
+        <h2 class="panel-title">{{ t('index.disk_space') }}</h2>
+        {% set used_percent = [100, [0, storage.used_percent|float]|max]|min %}
+        <div class="disk-usage">
+          <div class="disk-ring{% if used_percent >= 90 %} critical{% elif used_percent >= 75 %} warning{% endif %}"
+               role="meter" aria-label="{{ t('index.used') }}" aria-valuenow="{{ used_percent }}"
+               aria-valuemin="0" aria-valuemax="100" style="--usage: {{ used_percent }}%">
+            <strong>{{ used_percent|round(1) }}%</strong>
           </div>
-          <dl class="small"><dt>{{ t('common.free') }}</dt><dd class="fw-semibold">{{ storage.free|filesize }}</dd><dt>{{ t('index.used') }}</dt><dd>{{ storage.used|filesize }}</dd><dt>{{ t('index.total') }}</dt><dd>{{ storage.total|filesize }}</dd></dl>
+          <dl class="small">
+            <dt>{{ t('common.free') }}</dt><dd>{{ storage.free|filesize }}</dd>
+            <dt>{{ t('index.used') }}</dt><dd>{{ storage.used|filesize }}</dd>
+            <dt>{{ t('index.total') }}</dt><dd>{{ storage.total|filesize }}</dd>
+          </dl>
         </div>
-      </details>
-      <details class="settings-disclosure" open>
+      </section>
+      <details class="settings-disclosure">
         <summary>{{ t('index.addon_settings') }}</summary>
         <div class="settings-disclosure-body">
           <dl class="small">

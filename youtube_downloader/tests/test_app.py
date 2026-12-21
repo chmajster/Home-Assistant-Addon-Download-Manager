@@ -1708,6 +1708,9 @@ class ApplicationTestCase(unittest.TestCase):
         self.assertIn('data-bulk-url-list', body)
         self.assertIn('action="/analyze"', body)
         self.assertIn('formaction="/download"', body)
+        self.assertIn('role="meter"', body)
+        for status in ("active", "queued", "errors"):
+            self.assertIn(f'href="/jobs?filter={status}"', body)
         self.assertIn('id="stat-active"', body)
         self.assertIn('id="stat-queued"', body)
         self.assertIn('id="stat-errors"', body)

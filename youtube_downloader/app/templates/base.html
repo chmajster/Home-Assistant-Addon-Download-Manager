@@ -46,12 +46,12 @@
     {% set active_endpoint = request.endpoint or "" %}
     {% set start_active = active_endpoint in ["web.index", "web.analyze"] %}
     {% set jobs_active = active_endpoint in ["web.jobs", "web.job_details", "web.job_log"] %}
-    <header class="workspace-sidebar">
+    <header class="workspace-header">
       <a class="workspace-brand" href="{{ ingress_url('web.index') }}">
         <span class="workspace-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" focusable="false"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>
+          <svg viewBox="0 0 24 24" focusable="false"><path d="M3 9v6m4-10v14m5-16v11m-3-3 3 3 3-3m2-6v14m4-10v6"/></svg>
         </span>
-        <span><strong>Media Web <br>Downloader</strong><small>Home Assistant</small></span>
+        <span><strong>Media Web Downloader</strong><small>Home Assistant</small></span>
       </a>
       <button class="workspace-menu-toggle" type="button" data-workspace-toggle aria-controls="app-navbar-menu" aria-expanded="false" aria-label="{{ t('nav.open_menu') }}" title="{{ t('nav.open_menu') }}" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
@@ -70,8 +70,7 @@
           <span>{{ t('nav.diagnostics') }}</span>
         </a>
       </nav>
-      <div class="workspace-sidebar-footer">
-        <span>Media Web Downloader</span>
+      <div class="workspace-tools">
         <button class="theme-toggle" id="theme-toggle" type="button" data-theme-toggle aria-label="{{ t('theme.change') }}" aria-pressed="false" title="{{ t('theme.change') }}">
           <svg class="theme-icon theme-icon-sun" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.66 6.34l1.41-1.41"/></svg>
           <svg class="theme-icon theme-icon-moon" aria-hidden="true" viewBox="0 0 24 24"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5 8.5 8.5 0 1 0 20.5 14.2Z"/></svg>

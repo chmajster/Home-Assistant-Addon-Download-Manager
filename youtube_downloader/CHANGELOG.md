@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.113
+
+- Przebudowano panel pobierania i górną nawigację w jasnym i ciemnym motywie, także na telefonach.
+- Dodano przejścia z liczników do filtrów biblioteki, wykres zajętości dysku i zwijany podgląd ustawień.
+
 ## 1.3.112
 
 - Dodano w zadaniach listę plików tymczasowych z rozmiarami i ręczne usuwanie wybranych pozostałości po pobieraniu przy nieaktywnej kolejce.

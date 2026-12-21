@@ -1,5 +1,12 @@
 # Dokumentacja działania
 
+## Panel pobierania
+
+W górnym menu przejdziesz do biblioteki i diagnostyki lub zmienisz motyw.
+Na telefonie rozwiń menu przyciskiem z trzema kreskami. W panelu **Pobrania i operacje**
+wybierz **Aktywne**, **W kolejce** lub **Błędy**, aby otworzyć bibliotekę z tym filtrem.
+Pierścień pokazuje procent zajętego miejsca na dysku. Pod nim rozwiniesz ustawienia dodatku.
+
 ## Czyszczenie po nieudanym pobieraniu
 
 W zakładce **Zadania** wybierz **Wyczyść pliki tymczasowe**. Sprawdź nazwy

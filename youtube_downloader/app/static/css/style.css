@@ -1520,16 +1520,6 @@ body.custom-player-theater-active {
   background: var(--app-primary);
 }
 
-.storage-progress {
-  height: 1.35rem;
-}
-
-.storage-progress .progress-bar {
-  font-size: 0.75rem;
-  font-weight: 700;
-  min-width: 2.6rem;
-}
-
 .diagnostics-summary {
   display: grid;
   gap: 0.85rem;
@@ -1679,34 +1669,6 @@ body.custom-player-theater-active {
 
 .compact-heading {
   margin-bottom: 1rem;
-}
-
-.dashboard-stats {
-  display: grid;
-  gap: 0.75rem;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-
-.stat-card {
-  background: var(--app-surface-solid);
-  border: 1px solid var(--app-line);
-  border-radius: var(--app-radius);
-  box-shadow: var(--app-shadow);
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  min-width: 0;
-  padding: 0.9rem 1rem;
-}
-
-.stat-card span {
-  color: var(--app-muted);
-  font-size: 0.78rem;
-}
-
-.stat-card strong {
-  font-size: 1.35rem;
-  line-height: 1.2;
 }
 
 .secondary-settings {
